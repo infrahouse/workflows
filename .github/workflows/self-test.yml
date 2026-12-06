@@ -1,0 +1,101 @@
+---
+# Self-tests of the shared workflows, on every pull request (Renovate's included) and on every push to main, so the
+# exact commit a maintainer promotes to a release has its own green run (RELEASING.md).
+#
+# Each job calls a shared workflow by local path, at the commit under test. Never call them here as
+# infrahouse/workflows/...@v1: that would test the released version, and Renovate would pin the reference.
+# The self-tests use no AWS role and no secrets: `role-arn` is empty, and no job passes `secrets: inherit`.
+name: Self-test
+
+on:  # yamllint disable-line rule:truthy
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  # Module CI against the fixture module, with every other input at its default.
+  module-ci:
+    uses: ./.github/workflows/terraform-module-ci.yml
+    permissions:
+      id-token: write  # the called workflow asks for it; with an empty role-arn nothing uses it
+      contents: read
+    with:
+      role-arn: ""
+      working-directory: tests/fixtures/terraform-module
+
+  # Module CD up to, but not including, the upload: no role, no environment, and a publish command that only echoes.
+  module-cd:
+    uses: ./.github/workflows/terraform-module-cd.yml
+    permissions:
+      id-token: write  # the called workflow asks for it; with an empty role-arn nothing uses it
+      contents: read
+    with:
+      role-arn: ""
+      environment: ""
+      working-directory: tests/fixtures/terraform-module
+      publish-command: 'echo "Self-test: skipped ih-registry upload in $PWD"'
+
+  # The public scanner as callers run it today, with the default scan arguments.
+  scanner-public:
+    uses: ./.github/workflows/vulnerability-scanner-public.yml
+    permissions:
+      contents: read
+
+  # The public scanner with a path to scan, so osv-scanner reads this repository's requirements.txt.
+  scanner-public-scan:
+    uses: ./.github/workflows/vulnerability-scanner-public.yml
+    permissions:
+      contents: read
+    with:
+      scan-args: |-
+        -r
+        ./
+
+  # The private scanner, on the self-hosted runners.
+  scanner-private:
+    uses: ./.github/workflows/vulnerability-scanner-private.yml
+    permissions:
+      contents: read
+      pull-requests: write
+
+  # yamllint, actionlint, the pin check and its tests: `make lint test`, as on a workstation.
+  workflow-lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with:
+          python-version: "3.13"
+
+      # A release binary, checked against the SHA-256 that the release's actionlint_<version>_checksums.txt lists.
+      # actionlint runs shellcheck over `run:` scripts; ubuntu-latest has it.
+      - name: Install actionlint
+        env:
+          ACTIONLINT_VERSION: 1.7.12
+          ACTIONLINT_SHA256: 8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8
+        run: |
+          tarball="actionlint_${ACTIONLINT_VERSION}_linux_amd64.tar.gz"
+          mkdir -p "$RUNNER_TEMP/actionlint"
+          cd "$RUNNER_TEMP/actionlint"
+          curl -fsSLO "https://github.com/rhysd/actionlint/releases/download/v${ACTIONLINT_VERSION}/${tarball}"
+          echo "${ACTIONLINT_SHA256}  ${tarball}" | sha256sum --check --strict
+          tar -xzf "$tarball" actionlint
+          echo "$RUNNER_TEMP/actionlint" >> "$GITHUB_PATH"
+
+      - name: Install dependencies
+        run: make bootstrap
+
+      - name: Lint
+        run: make lint
+
+      - name: Test the pin check
+        run: make test

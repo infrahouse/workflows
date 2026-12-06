@@ -1,0 +1,15 @@
+[tool.black]
+line-length = 120
+
+[tool.pylint.main]
+# tests/ imports the pin check as a module from scripts/, as pytest does.
+init-hook = "import sys; sys.path.insert(0, 'scripts')"
+
+[tool.pylint.format]
+max-line-length = 120
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["scripts"]
+# The fixture module has its own tests, which its Makefile runs (`make -C tests/fixtures/terraform-module test`).
+addopts = "--ignore=tests/fixtures"

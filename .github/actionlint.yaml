@@ -1,0 +1,5 @@
+---
+self-hosted-runner:
+  # The organization's self-hosted runners carry ["self-hosted", "Linux", "noble"]; actionlint knows the first two.
+  labels:
+    - noble

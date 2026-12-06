@@ -6,8 +6,9 @@ commit SHA and the line ends with the full version in a comment::
 
     uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
 
-A reference to this repository (``./...``) needs no pin. Anything else fails: a tag or branch, a short SHA,
-a missing or partial version comment (``# v5``), a ``docker://`` image, a ``uses:`` the checker can't read.
+A reference to this repository (``./...``, with no ``..`` in its path) needs no pin. Anything else fails: a tag or
+branch, a short SHA, a missing or partial version comment (``# v5``), a ``docker://`` image, a local path that leaves
+the repository, a ``uses:`` the checker can't read.
 
 Usage::
 
@@ -79,9 +80,9 @@ class UsesReference:
         """
         Whether the reference points into this repository.
 
-        :return: True for ``./...``, which needs no pin.
+        :return: True for ``./...`` without a ``..`` component, which needs no pin.
         """
-        return self.ref.startswith("./")
+        return self.ref.startswith("./") and ".." not in self.ref.split("/")
 
     @property
     def violation(self) -> Optional[Violation]:
@@ -102,6 +103,7 @@ class UsesReference:
         _, separator, version = self.ref.partition("@")
         # In order: the first check that fails is the reason.
         checks = [
+            (self.ref.startswith("./"), "a local path with '..' in it; keep it inside the repository"),
             (self.ref.startswith("docker://"), "a docker:// image; use an action pinned to a commit SHA instead"),
             (not separator, "no @<ref>; pin it to a full commit SHA"),
             (not FULL_SHA.match(version), f"'{version}' is not a full 40-character commit SHA"),

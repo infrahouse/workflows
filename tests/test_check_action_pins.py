@@ -43,6 +43,7 @@ def reasons(path: Path) -> list:
         f"      - name: Checkout\n        uses: {PINNED}  # v5.1.0\n",
         "      - uses: ./.github/actions/python\n",
         f"      - uses: google/osv-scanner-action/osv-scanner-action@{CHECKOUT_SHA}  # v2.3.8\n",
+        "      - uses: ./.github/actions/x..y\n",  # ".." inside a name, not a path component
     ],
 )
 def test_pinned_or_local_passes(tmp_path, step):
@@ -88,10 +89,15 @@ def test_reusable_workflow_call_by_local_path_passes(tmp_path):
             "      - uses: docker://alpine:3.20\n",
             "a docker:// image; use an action pinned to a commit SHA instead",
         ),
+        ("      - uses: ./../other/action\n", "a local path with '..' in it; keep it inside the repository"),
+        (
+            "      - uses: ./.github/actions/../../../other\n",
+            "a local path with '..' in it; keep it inside the repository",
+        ),
     ],
 )
 def test_unpinned_step_fails(tmp_path, step, reason):
-    """A tag, a branch, a short or upper-case SHA, or a missing or partial version comment fails."""
+    """A tag, a branch, a short or upper-case SHA, a missing or partial version comment, or `..` in ./ fails."""
     path = write_workflow(tmp_path, step)
     assert reasons(path) == [reason]
     with pytest.raises(UnpinnedReferenceError) as exc_info:

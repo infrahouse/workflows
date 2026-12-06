@@ -20,7 +20,7 @@ bootstrap: install-hooks  ## Install the Python dependencies (in a virtualenv)
 lint:  ## yamllint, actionlint, the pin check, black and pylint
 	yamllint --strict .
 	actionlint
-	python scripts/check_action_pins.py $(addprefix --exclude ,$(MANAGED_WORKFLOWS)) .github/workflows
+	python scripts/check_action_pins.py $(addprefix --exclude ,$(MANAGED_WORKFLOWS)) .github
 	black --check $(PYTHON_FILES)
 	pylint $(PYTHON_FILES)
 

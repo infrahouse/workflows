@@ -39,7 +39,7 @@ After a pull request merges into `main`:
 
    ```bash
    VERSION=v1.N.M
-   [[ "$VERSION" =~ ^v1\.[0-9]+\.[0-9]+$ ]] && gh release create "$VERSION" --repo infrahouse/workflows \
+   [[ "$VERSION" =~ ^v1[.][0-9]+[.][0-9]+$ ]] && gh release create "$VERSION" --repo infrahouse/workflows \
      --target "${SHA:?}" --title "$VERSION" --generate-notes
    git fetch --tags --force origin
    git rev-parse "$VERSION^{commit}"

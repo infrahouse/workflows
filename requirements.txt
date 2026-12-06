@@ -4,8 +4,11 @@ PyYAML ~= 6.0
 
 # Tests and linters
 black ~= 26.12
-# pylint reads the fixture's Google test, which imports it (tests/fixtures/terraform-module/requirements.txt).
+# pylint reads the fixture's Google test, which imports it, with the same floors for certifi and idna
+# (tests/fixtures/terraform-module/requirements.txt).
 google-auth[requests] ~= 2.63
+certifi ~= 2026.11
+idna ~= 3.15
 pylint ~= 4.1
 pytest ~= 9.2
 yamllint ~= 1.38

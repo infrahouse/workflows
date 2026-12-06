@@ -15,9 +15,10 @@
 #     terraform:
 #       uses: infrahouse/workflows/.github/workflows/terraform-module-ci.yml@v1
 #       with:
-#         role-arn: "arn:aws:iam::303467602807:role/secret-tester"
+#         role-arn: "arn:aws:iam::303467602807:role/state-bucket-tester"
 #       secrets: inherit
 #
+# This is terraform-aws-state-bucket's CI, whose other values are all the defaults.
 # Every action is pinned to a full commit SHA. See README.md for the inputs.
 name: Terraform module CI
 
@@ -26,7 +27,7 @@ on:  # yamllint disable-line rule:truthy
     inputs:
       role-arn:
         description: >-
-          IAM role the tests assume through OIDC, e.g. arn:aws:iam::303467602807:role/secret-tester.
+          IAM role the tests assume through OIDC, e.g. arn:aws:iam::303467602807:role/state-bucket-tester.
           An empty string skips the AWS credentials step.
         type: string
         required: true
@@ -86,9 +87,6 @@ jobs:
     runs-on: ${{ fromJSON(inputs.runs-on) }}
     environment: ${{ inputs.environment }}
     timeout-minutes: ${{ inputs.timeout-minutes }}
-    env:
-      # GH_TOKEN comes from the caller through `secrets: inherit`. Empty when the caller has no such secret.
-      GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
 
     defaults:
       run:
@@ -120,12 +118,17 @@ jobs:
         with:
           python-version: ${{ inputs.python-version }}
 
+      # Only the make steps get GITHUB_TOKEN, from the caller's GH_TOKEN secret through `secrets: inherit` (empty when
+      # the caller has none). The actions above take a token input of their own and never see it.
       - name: Setup Python Environment
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
         run: make bootstrap
 
       # `make` with no target would run the Makefile's default goal (help) and pass, so an empty input fails.
       - name: Code Style Check
         env:
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
           TARGETS: ${{ inputs.lint-target }}
         run: |
           read -r -a targets <<< "$TARGETS"
@@ -137,6 +140,7 @@ jobs:
 
       - name: Terraform Tests
         env:
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
           TARGETS: ${{ inputs.test-target }}
         run: |
           read -r -a targets <<< "$TARGETS"

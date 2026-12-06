@@ -19,7 +19,8 @@
 #       secrets: inherit
 #
 # This is terraform-aws-state-bucket's CI, whose other values are all the defaults.
-# Every action is pinned to a full commit SHA. See README.md for the inputs.
+# Every action is pinned to a full commit SHA. See README.md for the inputs, the secrets, and Google Cloud workload
+# identity (terraform-aws-openvpn's tests).
 name: Terraform module CI
 
 on:  # yamllint disable-line rule:truthy
@@ -75,10 +76,43 @@ on:  # yamllint disable-line rule:truthy
         description: Directory, relative to the repository root, where the make targets run.
         type: string
         default: "."
+      gcp-workload-identity-provider:
+        description: >-
+          Google Cloud workload identity provider the tests authenticate through, by its full resource name:
+          projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>. The provider must accept
+          the default audience. An empty string, the default, skips everything about Google.
+        type: string
+        default: ""
+      gcp-service-account:
+        description: >-
+          Service account the tests impersonate through the workload identity provider, e.g.
+          openvpn-tester@openvpn-427715.iam.gserviceaccount.com. Required with gcp-workload-identity-provider.
+        type: string
+        default: ""
+      gcp-project:
+        description: >-
+          Google Cloud project ID, the GOOGLE_PROJECT variable of the tests. Required with
+          gcp-workload-identity-provider.
+        type: string
+        default: ""
+
+    # An explicit list. Each secret is optional, reaches only the steps that name it, and is empty when the caller has
+    # none. A caller that passes `secrets: inherit` passes all of its secrets, but a step gets only the ones named here.
+    # A new name is a reviewed minor release (CLAUDE.md); there is no pass-through.
+    secrets:
+      GH_TOKEN:
+        description: The GITHUB_TOKEN variable of the three make steps.
+        required: false
+      CI_TEST_TOKEN:
+        description: The CI_TEST_TOKEN variable of the test step (terraform-aws-actions-runner, terraform-aws-kibana).
+        required: false
+      OPENVPN_CLIENT_SECRET:
+        description: The OPENVPN_CLIENT_SECRET variable of the test step (terraform-aws-openvpn).
+        required: false
 
 # The same permissions as the module CI workflows this replaces. A caller must grant both.
 permissions:
-  id-token: write  # OIDC token for configure-aws-credentials
+  id-token: write  # OIDC token for configure-aws-credentials, and for Google's credential configuration
   contents: read
 
 jobs:
@@ -138,14 +172,124 @@ jobs:
           fi
           make "${targets[@]}"
 
+      # Google Cloud credentials for the tests, through workload identity federation, without a third-party action:
+      # Google's external-account credential configuration (https://google.aip.dev/auth/4117), with the fields and
+      # values google-github-actions/auth v2 writes. Its credential source is the job's OIDC token request URL, with
+      # the provider's default audience, so Google's libraries and Terraform's google provider fetch a fresh GitHub
+      # token whenever they exchange one with Google's STS, then impersonate the service account. The file holds the
+      # job's OIDC request token: it is created after the lint step, 0600 in a 0700 directory under RUNNER_TEMP, only
+      # the test step is told where it is, and the last step removes it.
+      - name: Configure Google Cloud credentials
+        id: google-credentials
+        if: inputs.gcp-workload-identity-provider != '' || inputs.gcp-service-account != '' || inputs.gcp-project != ''
+        working-directory: ${{ runner.temp }}
+        env:
+          WORKLOAD_IDENTITY_PROVIDER: ${{ inputs.gcp-workload-identity-provider }}
+          SERVICE_ACCOUNT: ${{ inputs.gcp-service-account }}
+          PROJECT: ${{ inputs.gcp-project }}
+        run: |
+          provider_format='^projects/[0-9]+/locations/global/workloadIdentityPools/[a-z0-9-]+/providers/[a-z0-9-]+$'
+          service_account_format='^[a-z0-9-]+@[a-z0-9.-]+[.]gserviceaccount[.]com$'
+          project_format='^[a-z][a-z0-9-]{4,28}[a-z0-9]$'
+          errors=0
+          if [[ ! "$WORKLOAD_IDENTITY_PROVIDER" =~ $provider_format ]]; then
+            echo "::error::gcp-workload-identity-provider must be" \
+              "projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>"
+            errors=1
+          fi
+          if [[ ! "$SERVICE_ACCOUNT" =~ $service_account_format ]]; then
+            echo "::error::gcp-service-account must be a service account's email," \
+              "<name>@<project>.iam.gserviceaccount.com"
+            errors=1
+          fi
+          if [[ ! "$PROJECT" =~ $project_format ]]; then
+            echo "::error::gcp-project must be a Google Cloud project ID"
+            errors=1
+          fi
+          if [ -z "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ] || [ -z "${ACTIONS_ID_TOKEN_REQUEST_TOKEN:-}" ]; then
+            echo "::error::No OIDC token request URL: the job needs id-token: write"
+            errors=1
+          fi
+          if [ "$errors" -ne 0 ]; then
+            exit 1
+          fi
+
+          # The same directory as in the last step, which removes it.
+          directory="$RUNNER_TEMP/terraform-module-ci-google"
+          rm -rf -- "$directory"
+          umask 077
+          mkdir -m 700 -- "$directory"
+          python3 -I - "$directory/credentials.json" <<'PYTHON'
+          import json
+          import os
+          import sys
+          from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
+
+          provider = os.environ["WORKLOAD_IDENTITY_PROVIDER"]
+          request_url = urlsplit(os.environ["ACTIONS_ID_TOKEN_REQUEST_URL"])
+          query = parse_qsl(request_url.query, keep_blank_values=True)
+          query = [(key, value) for key, value in query if key != "audience"]
+          query.append(("audience", f"https://iam.googleapis.com/{provider}"))
+          configuration = {
+              "type": "external_account",
+              "audience": f"//iam.googleapis.com/{provider}",
+              "subject_token_type": "urn:ietf:params:oauth:token-type:jwt",
+              "token_url": "https://sts.googleapis.com/v1/token",
+              "credential_source": {
+                  "url": urlunsplit(request_url._replace(query=urlencode(query))),
+                  "headers": {"Authorization": f"Bearer {os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN']}"},
+                  "format": {"type": "json", "subject_token_field_name": "value"},
+              },
+              "service_account_impersonation_url": (
+                  "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/"
+                  f"{os.environ['SERVICE_ACCOUNT']}:generateAccessToken"
+              ),
+          }
+          # A new file, mode 0600: never one that is already there, or a link.
+          descriptor = os.open(sys.argv[1], os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+          with os.fdopen(descriptor, "w", encoding="utf-8") as file:
+              json.dump(configuration, file, indent=2)
+              file.write("\n")
+          PYTHON
+          echo "file=$directory/credentials.json" >> "$GITHUB_OUTPUT"
+          echo "Wrote Google's credential configuration for $SERVICE_ACCOUNT, through $WORKLOAD_IDENTITY_PROVIDER"
+
+      # Only this step gets the test secrets, by name, empty when the caller has none. With workload identity it also
+      # gets GOOGLE_APPLICATION_CREDENTIALS and GOOGLE_PROJECT; without, no Google variable at all, as on v1.0.0.
+      # The step's own GCP_* variables are unset before make.
       - name: Terraform Tests
         env:
           GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+          CI_TEST_TOKEN: ${{ secrets.CI_TEST_TOKEN }}
+          OPENVPN_CLIENT_SECRET: ${{ secrets.OPENVPN_CLIENT_SECRET }}
           TARGETS: ${{ inputs.test-target }}
+          GCP_CREDENTIALS_FILE: ${{ steps.google-credentials.outputs.file }}
+          GCP_PROJECT_ID: ${{ inputs.gcp-project }}
         run: |
           read -r -a targets <<< "$TARGETS"
           if [ "${#targets[@]}" -eq 0 ]; then
             echo "::error::test-target is empty"
             exit 1
           fi
+          if [ -n "$GCP_CREDENTIALS_FILE" ]; then
+            export GOOGLE_APPLICATION_CREDENTIALS="$GCP_CREDENTIALS_FILE" GOOGLE_PROJECT="$GCP_PROJECT_ID"
+          fi
+          unset GCP_CREDENTIALS_FILE GCP_PROJECT_ID
           make "${targets[@]}"
+
+      # The runners are shared and kept from job to job, so the credential configuration must not outlive the job:
+      # this step runs whatever happened before it, a failed step or a cancelled job included. The runner also empties
+      # RUNNER_TEMP at the start and end of each job.
+      - name: Remove Google Cloud credentials
+        if: >-
+          always() &&
+          (inputs.gcp-workload-identity-provider != '' || inputs.gcp-service-account != '' || inputs.gcp-project != '')
+        working-directory: ${{ runner.temp }}
+        run: |
+          directory="$RUNNER_TEMP/terraform-module-ci-google"
+          rm -rf -- "$directory"
+          if [ -e "$directory" ]; then
+            echo "::error::$directory is still there"
+            exit 1
+          fi
+          echo "Removed $directory"

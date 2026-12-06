@@ -2,7 +2,7 @@
 
 # The file github-control pushes here and pins itself (see CLAUDE.md); the pin check skips it.
 MANAGED_WORKFLOWS ?= .github/workflows/vuln-scanner-pr.yml
-PYTHON_FILES ?= scripts tests/test_check_action_pins.py tests/test_terraform_module_ci.py \
+PYTHON_FILES ?= scripts tests/test_check_action_pins.py tests/test_release.py tests/test_terraform_module_ci.py \
 	tests/fixtures/terraform-module/ci_env.py tests/fixtures/terraform-module/tests
 
 .PHONY: help
@@ -26,12 +26,29 @@ lint:  ## yamllint, actionlint, the pin check, black and pylint
 	pylint $(PYTHON_FILES)
 
 .PHONY: test
-test:  ## Test the pin check
+test:  ## Test the pin check, the release script and module CI's step scripts
 	pytest -v
 
 .PHONY: test-fixture
 test-fixture:  ## Run the fixture module's targets, as the module CI self-test does (needs terraform)
 	$(MAKE) -C tests/fixtures/terraform-module bootstrap lint test
+
+# Release targets, for a maintainer after a pull request merges (RELEASING.md): each checks main's commit and its
+# self-test run, shows the plan, asks, creates the immutable release vX.Y.Z, then moves the major tag (v1) to it.
+# RELEASE_COMMIT releases another commit on main than origin/main's. Claude never runs them.
+RELEASE_COMMIT ?=
+
+.PHONY: release-patch
+release-patch:  ## Release a patch version (x.x.PATCH)
+	python scripts/release.py patch $(if $(RELEASE_COMMIT),--commit $(RELEASE_COMMIT))
+
+.PHONY: release-minor
+release-minor:  ## Release a minor version (x.MINOR.0)
+	python scripts/release.py minor $(if $(RELEASE_COMMIT),--commit $(RELEASE_COMMIT))
+
+.PHONY: release-major
+release-major:  ## Release a major version (MAJOR.0.0), with a new major tag
+	python scripts/release.py major $(if $(RELEASE_COMMIT),--commit $(RELEASE_COMMIT))
 
 .PHONY: format
 format:  ## Format the Python and Terraform files

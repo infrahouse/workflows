@@ -328,7 +328,8 @@ Both module CI jobs check each step's variables: the fixture's targets run
 [`ci_env.py`](tests/fixtures/terraform-module/ci_env.py) first, which fails when a step has a variable it shouldn't
 or lacks one it should. It prints only names and whether each is unset or empty. In both, `GITHUB_TOKEN` is in the
 three `make` steps, `CI_TEST_TOKEN` and `OPENVPN_CLIENT_SECRET` in the test step only, empty, as no self-test passes a
-secret. `GOOGLE_APPLICATION_CREDENTIALS` and `GOOGLE_PROJECT` are in `module-ci-google`'s test step only.
+secret. `GOOGLE_APPLICATION_CREDENTIALS` and `GOOGLE_PROJECT` are in `module-ci-google`'s test step only. In
+`module-cd`, whose bootstrap runs the same check, the bootstrap step has none of them.
 
 `module-ci-google` calls Google nothing: no workload identity pool trusts this repository. Its `test-google` target
 runs [`test_google_credentials.py`](tests/fixtures/terraform-module/tests/test_google_credentials.py) on the credential

@@ -16,7 +16,7 @@ help:  ## Show this help
 	@grep -E '^[a-z-]+:.*## ' Makefile | awk 'BEGIN {FS = ":.*## "}; {printf "%-12s %s\n", $$1, $$2}'
 
 # Each target first checks its step's variables (ci_env.py), in a job only: module CI gives the test secrets and
-# Google's variables to the test step alone.
+# Google's variables to the test step alone, and module CD gives its bootstrap step no secret.
 #
 # In a job, bootstrap also puts bin/ first on the PATH of the steps that follow, as a real module's bootstrap may
 # install infrahouse-toolkit: the CD self-test's `ih-registry upload` then runs bin/ih-registry, a stand-in.

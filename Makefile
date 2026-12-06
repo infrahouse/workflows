@@ -2,7 +2,8 @@
 
 # The file github-control pushes here and pins itself (see CLAUDE.md); the pin check skips it.
 MANAGED_WORKFLOWS ?= .github/workflows/vuln-scanner-pr.yml
-PYTHON_FILES ?= scripts tests/test_check_action_pins.py tests/fixtures/terraform-module/tests
+PYTHON_FILES ?= scripts tests/test_check_action_pins.py tests/test_terraform_module_ci.py \
+	tests/fixtures/terraform-module/ci_env.py tests/fixtures/terraform-module/tests
 
 .PHONY: help
 help:  ## Show this help

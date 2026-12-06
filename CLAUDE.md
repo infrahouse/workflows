@@ -24,7 +24,7 @@ ticket SEC-46; [README.md](README.md) documents each workflow's inputs, secrets 
 ```bash
 make bootstrap          # Install the Python dependencies (in a virtualenv)
 make lint               # yamllint, actionlint, the pin check, black, pylint
-make test               # Test the pin check (pytest)
+make test               # Test the pin check and module CI's step scripts (pytest)
 make test-fixture       # Run the fixture module's bootstrap, lint and test, as the module CI self-test does
 make format             # black and terraform fmt
 make clean              # Remove caches and the fixture's files
@@ -39,7 +39,9 @@ make clean              # Remove caches and the fixture's files
   repositories, and `ih-github scan` on the self-hosted runners for private ones.
 - `.github/workflows/self-test.yml`: the self-tests.
 - `scripts/check_action_pins.py`: the pin check; its tests are in `tests/test_check_action_pins.py`.
-- `tests/fixtures/terraform-module/`: the fixture module the module CI and CD self-tests run against.
+- `tests/test_terraform_module_ci.py`: which module CI steps get which secrets, and its Google steps' scripts, run.
+- `tests/fixtures/terraform-module/`: the fixture module the module CI and CD self-tests run against. Its `ci_env.py`
+  checks each step's variables in a job; `tests/test_google_credentials.py` checks the Google credential file.
 
 ## The pinning rule
 
@@ -55,6 +57,21 @@ uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
 - Don't call another repository's reusable workflow; bring its job in, with its actions pinned (as
   `vulnerability-scanner-public.yml` does with Google's OSV workflow).
 - `make lint` runs the pin check over `.github/`; the `workflow-lint` self-test runs it on every pull request.
+
+## Test secrets are an explicit list
+
+`terraform-module-ci.yml` declares every secret it reads under `on.workflow_call.secrets`, each `required: false`, and
+maps each one by name into the `env` of the steps that need it: `GH_TOKEN` into the three `make` steps as
+`GITHUB_TOKEN`, the test secrets (`CI_TEST_TOKEN`, `OPENVPN_CLIENT_SECRET`) into the test step only. A secret the
+caller doesn't have is an empty variable.
+
+- Never a pass-through: no input that names secrets, no `toJSON(secrets)`, no job-level `env` with secrets, and no
+  secret in an action's `with:`.
+- Adding a name is a minor release, reviewed like any other: the `secrets:` entry, the test step's `env`, `README.md`'s
+  secrets table, `tests/test_terraform_module_ci.py` (which pins the list) and the fixture's `ci_env.py`.
+- The Google credential file follows the same rule: written after the lint step under `RUNNER_TEMP`, `0600`, given to
+  the test step only, and removed by an `if: always()` last step. Inputs reach a `run:` script through `env`, never
+  as `${{ }}` in the script.
 
 ## Self-tests call the workflows by local path
 

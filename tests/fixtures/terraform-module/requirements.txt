@@ -1,1 +1,7 @@
 pytest ~= 9.2
+# tests/test_google_credentials.py: Google's own library reads the credential configuration (module-ci-google).
+google-auth[requests] ~= 2.63
+# Floors for two of requests' dependencies: osv-scanner resolves them to versions with known vulnerabilities
+# (certifi 2026.7.22, PYSEC-2026-4320; idna 3.9.0, PYSEC-2026-215), though pip installs newer ones.
+certifi ~= 2026.11
+idna ~= 3.15

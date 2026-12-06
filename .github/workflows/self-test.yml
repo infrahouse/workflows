@@ -16,7 +16,9 @@ permissions:
   contents: read
 
 jobs:
-  # Module CI against the fixture module, with every other input at its default.
+  # Module CI against the fixture module, with every other input at its default. The fixture's targets check each
+  # step's variables (ci_env.py): GITHUB_TOKEN in the three make steps, the test secrets in the test step only, empty
+  # (no job here passes a secret), and no Google variable anywhere.
   module-ci:
     uses: ./.github/workflows/terraform-module-ci.yml
     permissions:
@@ -25,6 +27,23 @@ jobs:
     with:
       role-arn: ""
       working-directory: tests/fixtures/terraform-module
+
+  # Module CI with Google workload identity, through a provider that no pool has: nothing calls Google. The fixture's
+  # test-google target expects Google's variables in the test step only, and checks the credential configuration:
+  # its mode, its fields, Google's library reading it, and the OIDC token its source gets from GitHub. The workflow's
+  # last step removes it. Keep the inputs equal to GOOGLE_SELF_TEST_ARGS in the fixture's Makefile.
+  module-ci-google:
+    uses: ./.github/workflows/terraform-module-ci.yml
+    permissions:
+      id-token: write  # the credential configuration's source: the job's OIDC token, which the fixture's tests fetch
+      contents: read
+    with:
+      role-arn: ""
+      working-directory: tests/fixtures/terraform-module
+      test-target: test-google
+      gcp-workload-identity-provider: projects/0/locations/global/workloadIdentityPools/self-test/providers/self-test
+      gcp-service-account: self-test@self-test-project.iam.gserviceaccount.com
+      gcp-project: self-test-project
 
   # Module CD with its real `ih-registry upload` step, but no role and no environment. The fixture's `make bootstrap`
   # puts its bin/ first on the PATH, so the step runs bin/ih-registry, a stand-in that publishes nothing.

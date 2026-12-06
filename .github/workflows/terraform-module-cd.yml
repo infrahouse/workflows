@@ -14,9 +14,9 @@
 #     publish:
 #       uses: infrahouse/workflows/.github/workflows/terraform-module-cd.yml@v1
 #       with:
-#         role-arn: "arn:aws:iam::493370826424:role/ih-tf-terraform-aws-secret-github"
-#       secrets: inherit
+#         role-arn: "arn:aws:iam::493370826424:role/ih-tf-terraform-aws-s3-bucket-github"
 #
+# This is terraform-aws-s3-bucket's CD, whose values are all the defaults. The job reads no secret.
 # Every action is pinned to a full commit SHA. See README.md for the inputs.
 name: Terraform module CD
 
@@ -25,7 +25,7 @@ on:  # yamllint disable-line rule:truthy
     inputs:
       role-arn:
         description: >-
-          The module's registry role, e.g. arn:aws:iam::493370826424:role/ih-tf-terraform-aws-secret-github.
+          The module's registry role, e.g. arn:aws:iam::493370826424:role/ih-tf-terraform-aws-s3-bucket-github.
           An empty string skips the AWS credentials step (the self-test does; an upload then has no credentials).
         type: string
         required: true
@@ -59,12 +59,6 @@ on:  # yamllint disable-line rule:truthy
         description: Directory, relative to the repository root, where `make bootstrap` and the upload run.
         type: string
         default: "."
-      publish-command:
-        description: >-
-          The command that publishes the module. Change it only to test this workflow without publishing,
-          as the self-test does.
-        type: string
-        default: ih-registry upload
 
 # The same permissions as the module CD workflows this replaces. A caller must grant both.
 permissions:
@@ -104,7 +98,7 @@ jobs:
       - name: Setup Python Environment
         run: make bootstrap
 
+      # ih-registry is infrahouse-toolkit's: the self-hosted runners have it, and a module whose requirements list
+      # infrahouse-toolkit installs it in `make bootstrap`.
       - name: Publish module
-        env:
-          PUBLISH_COMMAND: ${{ inputs.publish-command }}
-        run: bash -eo pipefail -c "$PUBLISH_COMMAND"
+        run: ih-registry upload

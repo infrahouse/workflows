@@ -26,7 +26,8 @@ jobs:
       role-arn: ""
       working-directory: tests/fixtures/terraform-module
 
-  # Module CD up to, but not including, the upload: no role, no environment, and a publish command that only echoes.
+  # Module CD with its real `ih-registry upload` step, but no role and no environment. The fixture's `make bootstrap`
+  # puts its bin/ first on the PATH, so the step runs bin/ih-registry, a stand-in that publishes nothing.
   module-cd:
     uses: ./.github/workflows/terraform-module-cd.yml
     permissions:
@@ -36,7 +37,6 @@ jobs:
       role-arn: ""
       environment: ""
       working-directory: tests/fixtures/terraform-module
-      publish-command: 'echo "Self-test: skipped ih-registry upload in $PWD"'
 
   # The public scanner as callers run it today, with the default scan arguments.
   scanner-public:

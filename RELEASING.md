@@ -1,0 +1,85 @@
+# Releasing
+
+Callers reference the shared workflows at `@v1`. `v1` is a tag that the maintainers move, and only to a commit that
+is already an immutable release `v1.N.M` with a green self-test run. A rollback moves `v1` back to an earlier
+release. Both need only Git and `gh`, run on a maintainer's machine from a clone of `infrahouse/workflows`.
+
+Tag rulesets (managed by github-control) let only the `maintainers` team create, move or delete `v*` tags, and let
+nobody move or delete a release tag `vX.Y.Z`. Immutable releases are on, so a published release and its tag can't
+change.
+
+## Promotion
+
+After a pull request merges into `main`:
+
+1. Find the merge commit and check that its own self-test run passed (the self-test runs on every push to `main`):
+
+   ```bash
+   git fetch origin
+   SHA=$(git rev-parse origin/main)
+   gh run list --repo infrahouse/workflows --workflow self-test.yml --commit "$SHA" --json status,conclusion,url
+   ```
+
+   Go on only when the run is `completed` with `success`. If `main` has moved on since the merge, set `SHA` to the
+   merge commit instead.
+
+2. Choose the version (see [When to bump](#when-to-bump)) from the latest release:
+
+   ```bash
+   gh release list --repo infrahouse/workflows --limit 5
+   ```
+
+3. Create the immutable release on that commit. `gh` creates the tag `v1.N.M` with it:
+
+   ```bash
+   VERSION=v1.N.M
+   gh release create "$VERSION" --repo infrahouse/workflows --target "$SHA" --title "$VERSION" --generate-notes
+   git fetch --tags --force origin
+   git rev-parse "$VERSION^{commit}"
+   gh api "repos/infrahouse/workflows/releases/tags/$VERSION" --jq .immutable
+   ```
+
+   `git rev-parse` must print `$SHA`, and the API `true`.
+
+4. Move `v1` to it:
+
+   ```bash
+   git push -f origin "$SHA:refs/tags/v1"
+   git ls-remote origin refs/tags/v1
+   ```
+
+   `git ls-remote` must print `$SHA`. The first promotion creates `v1` the same way.
+
+Callers use the new commit from their next run: GitHub resolves `@v1` when a run starts.
+
+## Rollback
+
+Move `v1` back to the previous release's commit. It needs only Git, not Actions, so it works even when the shared
+workflows are what broke:
+
+```bash
+git fetch --tags --force origin
+PREVIOUS=v1.N.M
+git push -f origin "$(git rev-parse "$PREVIOUS^{commit}"):refs/tags/v1"
+git ls-remote origin refs/tags/v1
+```
+
+`PREVIOUS` is the last good release; `git ls-remote` must print its commit.
+
+**Never delete and recreate `v1`.** Between the two, every caller's run fails to resolve `@v1`. Always move it with
+`git push -f`.
+
+The broken release stays: release tags can't be deleted or moved. Fix forward in a new pull request and promote a new
+release.
+
+## When to bump
+
+- **Minor**, `v1.N+1.0`: a new workflow, or a new optional input whose default keeps today's behavior.
+- **Patch**, `v1.N.M+1`: a fix, or Renovate's pin updates, that changes no input. If an updated action changes what
+  callers see (for example a newer runner it requires), say so in the release notes.
+- **Major**, `v2.0.0`: anything that can break a caller. A removed or renamed input, a changed default or meaning, a
+  new required input, more `permissions`, or a renamed workflow file or job, which renames the callers' checks.
+
+A major release gets its own moving tag, `v2`, promoted and rolled back the same way
+(`git push -f origin "$SHA:refs/tags/v2"`). `v1` stays where it is, and callers move to `@v2` deliberately, with
+their required checks updated in github-control.

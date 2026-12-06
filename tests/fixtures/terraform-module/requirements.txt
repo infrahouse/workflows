@@ -1,1 +1,3 @@
 pytest ~= 9.2
+# tests/test_google_credentials.py: Google's own library reads the credential configuration (module-ci-google).
+google-auth[requests] ~= 2.63

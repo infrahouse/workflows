@@ -370,13 +370,14 @@ def test_command_runner_succeeds(command: Tuple[str, ...], expected: bool):
 @pytest.mark.parametrize("part", ["patch", "minor", "major"])
 def test_make_targets(part: str):
     """make release-<part> runs the script with that part, and --commit only with RELEASE_COMMIT (dry run only)."""
-    env = {key: value for key, value in os.environ.items() if key != "RELEASE_COMMIT"}
-    plain = subprocess.run(
-        ["make", "-n", f"release-{part}"], cwd=REPOSITORY_ROOT, env=env, capture_output=True, text=True, check=True
-    )
+    # Without the variables of a make that runs pytest (make test), and its "Entering directory" lines.
+    ignored = ("RELEASE_COMMIT", "MAKEFLAGS", "MFLAGS", "MAKELEVEL")
+    env = {key: value for key, value in os.environ.items() if key not in ignored}
+    dry_run = ["make", "-n", "--no-print-directory", f"release-{part}"]
+    plain = subprocess.run(dry_run, cwd=REPOSITORY_ROOT, env=env, capture_output=True, text=True, check=True)
     assert plain.stdout.split() == ["python", "scripts/release.py", part]
     pinned = subprocess.run(
-        ["make", "-n", f"release-{part}", "RELEASE_COMMIT=abc1234"],
+        [*dry_run, "RELEASE_COMMIT=abc1234"],
         cwd=REPOSITORY_ROOT,
         env=env,
         capture_output=True,

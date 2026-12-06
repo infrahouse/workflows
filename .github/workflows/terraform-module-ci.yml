@@ -1,0 +1,151 @@
+---
+# Terraform module CI: lint and test a module on every pull request.
+#
+# A module repository calls it from its own .github/workflows/terraform-CI.yml:
+#
+#   on:  # yamllint disable-line rule:truthy
+#     pull_request:
+#   permissions:
+#     id-token: write
+#     contents: read
+#   concurrency:
+#     group: aws-control
+#     cancel-in-progress: false
+#   jobs:
+#     terraform:
+#       uses: infrahouse/workflows/.github/workflows/terraform-module-ci.yml@v1
+#       with:
+#         role-arn: "arn:aws:iam::303467602807:role/state-bucket-tester"
+#       secrets: inherit
+#
+# This is terraform-aws-state-bucket's CI, whose other values are all the defaults.
+# Every action is pinned to a full commit SHA. See README.md for the inputs.
+name: Terraform module CI
+
+on:  # yamllint disable-line rule:truthy
+  workflow_call:
+    inputs:
+      role-arn:
+        description: >-
+          IAM role the tests assume through OIDC, e.g. arn:aws:iam::303467602807:role/state-bucket-tester.
+          An empty string skips the AWS credentials step.
+        type: string
+        required: true
+      aws-region:
+        description: AWS region of the assumed role's session.
+        type: string
+        default: us-west-1
+      role-duration-seconds:
+        description: Session duration of the assumed role, in seconds.
+        type: number
+        default: 7200
+      role-session-name:
+        description: Session name of the assumed role, as CloudTrail records it.
+        type: string
+        default: terraform-ci
+      timeout-minutes:
+        description: Job timeout, in minutes.
+        type: number
+        default: 120
+      runs-on:
+        description: Runner labels, as JSON. A list, e.g. '["self-hosted", "Linux"]', or a string, '"ubuntu-latest"'.
+        type: string
+        default: '["self-hosted", "Linux", "noble"]'
+      environment:
+        description: Deployment environment of the job. An empty string runs it without one.
+        type: string
+        default: ""
+      python-version:
+        description: Python version for actions/setup-python. An empty string skips the step.
+        type: string
+        default: "3.13"
+      terraform-version:
+        description: Terraform version for hashicorp/setup-terraform.
+        type: string
+        default: latest
+      lint-target:
+        description: Make target(s) of the code style check, separated by spaces.
+        type: string
+        default: lint
+      test-target:
+        description: Make target(s) of the tests, separated by spaces.
+        type: string
+        default: test
+      working-directory:
+        description: Directory, relative to the repository root, where the make targets run.
+        type: string
+        default: "."
+
+# The same permissions as the module CI workflows this replaces. A caller must grant both.
+permissions:
+  id-token: write  # OIDC token for configure-aws-credentials
+  contents: read
+
+jobs:
+  terraform:
+    name: Terraform Test
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    environment: ${{ inputs.environment }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+
+      - name: Configure AWS Credentials
+        if: inputs.role-arn != ''
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708  # v5.1.1
+        with:
+          role-to-assume: ${{ inputs.role-arn }}
+          role-session-name: ${{ inputs.role-session-name }}
+          role-duration-seconds: ${{ inputs.role-duration-seconds }}
+          aws-region: ${{ inputs.aws-region }}
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd  # v3.1.2
+        with:
+          terraform_version: ${{ inputs.terraform-version }}
+          terraform_wrapper: false
+
+      - name: Set up Python
+        if: inputs.python-version != ''
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      # Only the make steps get GITHUB_TOKEN, from the caller's GH_TOKEN secret through `secrets: inherit` (empty when
+      # the caller has none). The actions above take a token input of their own and never see it.
+      - name: Setup Python Environment
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+        run: make bootstrap
+
+      # `make` with no target would run the Makefile's default goal (help) and pass, so an empty input fails.
+      - name: Code Style Check
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+          TARGETS: ${{ inputs.lint-target }}
+        run: |
+          read -r -a targets <<< "$TARGETS"
+          if [ "${#targets[@]}" -eq 0 ]; then
+            echo "::error::lint-target is empty"
+            exit 1
+          fi
+          make "${targets[@]}"
+
+      - name: Terraform Tests
+        env:
+          GITHUB_TOKEN: ${{ secrets.GH_TOKEN }}
+          TARGETS: ${{ inputs.test-target }}
+        run: |
+          read -r -a targets <<< "$TARGETS"
+          if [ "${#targets[@]}" -eq 0 ]; then
+            echo "::error::test-target is empty"
+            exit 1
+          fi
+          make "${targets[@]}"

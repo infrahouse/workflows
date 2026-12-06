@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# A stand-in for infrahouse-toolkit's ih-registry, so the CD self-test runs terraform-module-cd.yml's real
+# `ih-registry upload` step without publishing anything. The fixture's `make bootstrap` puts this directory first on
+# the job's PATH. It accepts `upload` and nothing else, so a changed command line in the workflow fails the self-test.
+set -euo pipefail
+
+echo "ih-registry stand-in ($0) called with: $*"
+if [ "$*" != "upload" ]; then
+    echo "ih-registry stand-in: expected exactly 'upload'" >&2
+    exit 1
+fi
+echo "ih-registry stand-in: nothing published"

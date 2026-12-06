@@ -1,0 +1,44 @@
+.DEFAULT_GOAL := help
+
+# The file github-control pushes here and pins itself (see CLAUDE.md); the pin check skips it.
+MANAGED_WORKFLOWS ?= .github/workflows/vuln-scanner-pr.yml
+PYTHON_FILES ?= scripts tests/test_check_action_pins.py tests/fixtures/terraform-module/tests
+
+.PHONY: help
+help:  ## Show this help
+	@grep -E '^[a-z-]+:.*## ' Makefile | awk 'BEGIN {FS = ":.*## "}; {printf "%-16s %s\n", $$1, $$2}'
+
+.PHONY: install-hooks
+install-hooks:  ## Install the git hooks from hooks/, if the repository has any
+	@if [ -d hooks ]; then for hook in hooks/*; do ln -sf "../../$$hook" .git/hooks/; done; fi
+
+.PHONY: bootstrap
+bootstrap: install-hooks  ## Install the Python dependencies (in a virtualenv)
+	pip install -r requirements.txt
+
+.PHONY: lint
+lint:  ## yamllint, actionlint, the pin check, black and pylint
+	yamllint --strict .
+	actionlint
+	python scripts/check_action_pins.py $(addprefix --exclude ,$(MANAGED_WORKFLOWS)) .github
+	black --check $(PYTHON_FILES)
+	pylint $(PYTHON_FILES)
+
+.PHONY: test
+test:  ## Test the pin check
+	pytest -v
+
+.PHONY: test-fixture
+test-fixture:  ## Run the fixture module's targets, as the module CI self-test does (needs terraform)
+	$(MAKE) -C tests/fixtures/terraform-module bootstrap lint test
+
+.PHONY: format
+format:  ## Format the Python and Terraform files
+	black $(PYTHON_FILES)
+	terraform fmt -recursive tests/fixtures
+
+.PHONY: clean
+clean:  ## Remove caches and the fixture's files
+	find . -type d -name __pycache__ -not -path "./.venv/*" -exec rm -rf {} +
+	rm -rf .pytest_cache
+	$(MAKE) -C tests/fixtures/terraform-module clean

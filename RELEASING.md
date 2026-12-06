@@ -2,7 +2,8 @@
 
 Callers reference the shared workflows at `@v1`. `v1` is a tag that the maintainers move, and only to a commit that
 is already an immutable release `v1.N.M` with a green self-test run. A rollback moves `v1` back to an earlier
-release. Both need only Git and `gh`, run on a maintainer's machine from a clone of `infrahouse/workflows`.
+release. Both run on a maintainer's machine from a clone of `infrahouse/workflows`: a promotion with
+`make release-patch`, `make release-minor` or `make release-major`, a rollback with Git alone.
 
 Tag rulesets (managed by github-control) let only the `maintainers` team create, move or delete `v*` tags, and let
 nobody move or delete a release tag `vX.Y.Z`. Immutable releases are on, so a published release and its tag can't
@@ -16,7 +17,33 @@ empty, for example in a new terminal: `git push -f origin ":refs/tags/v1"` would
 
 ## Promotion
 
-After a pull request merges into `main`:
+After a pull request merges into `main`, choose the version (see [When to bump](#when-to-bump)) and run one target,
+in the clone's virtualenv (`make bootstrap`), with Git and `gh` signed in as a maintainer:
+
+```bash
+make release-minor
+```
+
+`make release-patch`, `make release-minor` and `make release-major` run
+[`scripts/release.py`](scripts/release.py), which does the steps below and stops at the first that fails:
+
+1. fetches `origin` and takes `origin/main`, which must have no release yet;
+2. checks that the newest self-test run on that commit completed with success;
+3. computes the version from the latest release (`vX.Y.Z+1`, `vX.Y+1.0` or `vX+1.0.0`), prints the commit, the run,
+   both versions and the major tag's move, and asks; anything but `y` stops it;
+4. creates the immutable release on the commit, and checks the tag's commit and that the release is immutable;
+5. moves the major tag to the commit with `git push -f`, and checks `git ls-remote`.
+
+If `main` has moved on since the merge, release the merge commit:
+`make release-minor RELEASE_COMMIT=<sha>`. The commit must be on `main`. `make release-major` creates `v2.0.0` and
+a new `v2`, and leaves `v1` where it is (see [When to bump](#when-to-bump)).
+
+If step 4 or 5 fails, the release may exist while the major tag hasn't moved: the error says so, and step 4 of the
+commands below moves it.
+
+### By hand
+
+The same steps, as commands:
 
 1. Find the merge commit and check that its own self-test run passed (the self-test runs on every push to `main`):
 
@@ -85,12 +112,12 @@ release.
 
 ## When to bump
 
-- **Minor**, `v1.N+1.0`: a new workflow, or a new optional input whose default keeps today's behavior.
+- **Minor**, `v1.N+1.0`: a new workflow, or a new optional input or secret whose default keeps today's behavior.
 - **Patch**, `v1.N.M+1`: a fix, or Renovate's pin updates, that changes no input. If an updated action changes what
   callers see (for example a newer runner it requires), say so in the release notes.
 - **Major**, `v2.0.0`: anything that can break a caller. A removed or renamed input, a changed default or meaning, a
   new required input, more `permissions`, or a renamed workflow file or job, which renames the callers' checks.
 
-A major release gets its own moving tag, `v2`, promoted and rolled back the same way
-(`git push -f origin "${SHA:?}:refs/tags/v2"`). `v1` stays where it is, and callers move to `@v2` deliberately, with
-their required checks updated in github-control.
+A major release gets its own moving tag, `v2`, promoted and rolled back the same way (`make release-major`, or
+`git push -f origin "${SHA:?}:refs/tags/v2"` by hand). `v1` stays where it is, and callers move to `@v2`
+deliberately, with their required checks updated in github-control.

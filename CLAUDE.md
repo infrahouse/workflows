@@ -27,6 +27,7 @@ make lint               # yamllint, actionlint, the pin check, black, pylint
 make test               # Test the pin check and module CI's step scripts (pytest)
 make test-fixture       # Run the fixture module's bootstrap, lint and test, as the module CI self-test does
 make format             # black and terraform fmt
+make release-minor      # A maintainer's promotion (also release-patch, release-major); see RELEASING.md
 make clean              # Remove caches and the fixture's files
 ```
 
@@ -39,6 +40,7 @@ make clean              # Remove caches and the fixture's files
   repositories, and `ih-github scan` on the self-hosted runners for private ones.
 - `.github/workflows/self-test.yml`: the self-tests.
 - `scripts/check_action_pins.py`: the pin check; its tests are in `tests/test_check_action_pins.py`.
+- `scripts/release.py`: the `make release-*` targets' promotion; its tests are in `tests/test_release.py`.
 - `tests/test_terraform_module_ci.py`: which module CI steps get which secrets, and its Google steps' scripts, run.
 - `tests/fixtures/terraform-module/`: the fixture module the module CI and CD self-tests run against. Its `ci_env.py`
   checks each step's variables in a job; `tests/test_google_credentials.py` checks the Google credential file.
@@ -89,14 +91,16 @@ the fixture's `make bootstrap` puts on the job's `PATH`, instead of an input tha
 
 [RELEASING.md](RELEASING.md) has the commands. In short:
 
-- after a merge, a maintainer creates the immutable release `v1.N.M` on the merge commit, whose self-test run passed,
-  then moves `v1` to it: `git push -f origin <sha>:refs/tags/v1`;
+- after a merge, a maintainer runs `make release-patch`, `make release-minor` or `make release-major`
+  (`scripts/release.py`): it creates the immutable release `v1.N.M` on the merge commit, whose self-test run passed,
+  then moves `v1` to it with `git push -f origin <sha>:refs/tags/v1`;
 - a rollback moves `v1` to the previous release's commit the same way; it needs only Git. Never delete and recreate
   `v1`;
 - a new workflow or a new optional input is a minor release, a fix or a pin update a patch, and anything that can break
   a caller (a removed or changed input, more permissions, a renamed job) goes to `v2`.
 
-Claude never creates a release or a tag, and never moves `v1`.
+Claude never creates a release or a tag, never moves `v1`, and never runs `make release-*` or `scripts/release.py`.
+Its tests (`tests/test_release.py`) run against a fake git and gh, and fail on any real git or gh call.
 
 ## What github-control manages here
 

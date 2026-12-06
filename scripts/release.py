@@ -9,15 +9,19 @@ A maintainer runs it from a clone of infrahouse/workflows, after a pull request 
 
 or ``python scripts/release.py {patch,minor,major} [--commit SHA]``. It:
 
-1. fetches ``origin`` and takes ``origin/main``, or ``--commit``, which must be on ``main``;
-2. checks that the newest self-test run on that commit completed with success, and that the commit has no release;
+1. checks that ``origin`` is infrahouse/workflows and that its immutable releases are on, fetches it, and takes
+   ``origin/main``, or ``--commit``, which must be on main's first-parent line (a merge commit, not a pull request's);
+2. checks that the commit has no release tag, that the latest release's commit is an ancestor of it (a release never
+   goes backwards), that the new version's tag doesn't exist yet, and that the newest self-test run of a push to main
+   on that commit completed with success;
 3. computes the version from the latest release, shows the plan, and asks for confirmation;
 4. creates the immutable release on the commit (``gh release create``), and checks the tag's commit and that the
    release is immutable;
 5. moves the major tag (``v1``) to the commit with ``git push -f``, never by deleting it, and checks it.
 
 It stops at the first failed check: nothing is released before the confirmation, and the major tag doesn't move
-unless the release is right. A major release starts its own major tag (``v2``); ``v1`` stays where it is.
+unless the release is right. If anything fails after the release is created, the error says so and gives the command
+that moves the major tag by hand. A major release starts its own major tag (``v2``); ``v1`` stays where it is.
 """
 
 import json
@@ -35,6 +39,10 @@ MAIN = f"{REMOTE}/main"
 SELF_TEST = "self-test.yml"
 PARTS = ("patch", "minor", "major")
 RELEASE_TAG = re.compile(r"^v(?P<major>\d+)\.(?P<minor>\d+)\.(?P<patch>\d+)$")
+# The remote's URL, as GitHub prints it for HTTPS and SSH clones.
+ORIGIN_URL = re.compile(
+    r"^(https://github\.com/|git@github\.com:|ssh://git@github\.com/)infrahouse/workflows(\.git)?/?$"
+)
 FULL_SHA = re.compile(r"^[0-9a-f]{40}$")
 
 
@@ -97,6 +105,13 @@ class Version:
 class CommandRunner:
     """Runs git and gh, and returns what they print."""
 
+    def __init__(self, timeout: float = 300):
+        """
+        :param timeout: Seconds a command may take, so that a stalled connection fails the release instead of
+            hanging it.
+        """
+        self._timeout = timeout
+
     # --- Public methods ---
 
     def run(self, *args: str) -> str:
@@ -108,9 +123,11 @@ class CommandRunner:
         :raises ReleaseError: If the command fails; the message has its standard error.
         """
         try:
-            result = subprocess.run(args, capture_output=True, text=True, check=True)
+            result = subprocess.run(args, capture_output=True, text=True, check=True, timeout=self._timeout)
         except subprocess.CalledProcessError as err:
             raise ReleaseError(f"{' '.join(args)} failed: {err.stderr.strip() or err.returncode}") from err
+        except subprocess.TimeoutExpired as err:
+            raise ReleaseError(f"{' '.join(args)} took more than {self._timeout:g} s") from err
         return result.stdout.strip()
 
     def succeeds(self, *args: str) -> bool:
@@ -119,8 +136,14 @@ class CommandRunner:
 
         :param args: The command and its arguments.
         :return: True when it exits 0.
+        :raises ReleaseError: If the command takes longer than the timeout.
         """
-        return subprocess.run(args, capture_output=True, text=True, check=False).returncode == 0
+        try:
+            return (
+                subprocess.run(args, capture_output=True, text=True, check=False, timeout=self._timeout).returncode == 0
+            )
+        except subprocess.TimeoutExpired as err:
+            raise ReleaseError(f"{' '.join(args)} took more than {self._timeout:g} s") from err
 
 
 class Releaser:
@@ -139,6 +162,7 @@ class Releaser:
         self._runner = runner
         self._ref = commit or MAIN
         self._self_test_url: Optional[str] = None
+        self._created = False
 
     # --- Public properties ---
 
@@ -149,6 +173,11 @@ class Releaser:
         if not FULL_SHA.match(sha):
             raise ReleaseError(f"{self._ref} isn't a commit: git rev-parse printed {sha!r}")
         return sha
+
+    @property
+    def created(self) -> bool:
+        """Whether ``release()`` created the release, so that a later failure leaves it without its major tag."""
+        return self._created
 
     @cached_property
     def current(self) -> Version:
@@ -187,24 +216,53 @@ class Releaser:
             )
         return lines
 
+    @property
+    def recovery(self) -> str:
+        """What to do when a step after the release's creation failed: the release exists, its major tag may not."""
+        major = self.next.major_tag
+        return (
+            f"The release {self.next.tag} exists, and {major} may not be at {self.commit}. Check the release on "
+            f"https://github.com/{REPOSITORY}/releases/tag/{self.next.tag} (its tag at {self.commit}, immutable), "
+            f"then move {major} by hand (RELEASING.md, step 4): "
+            f'git push -f {REMOTE} "{self.commit}:refs/tags/{major}"; git ls-remote {REMOTE} refs/tags/{major}'
+        )
+
     # --- Public methods ---
 
     def check(self) -> None:
         """
-        Fetch, and check the commit: on ``main``, a green self-test run, no release yet.
+        Check the remote, then the commit: on main's first-parent line, newer than the latest release, without a
+        release tag, a free tag for the new version, and a green self-test run of the push to main.
 
         :raises ReleaseError: If a check fails.
         """
+        self._check_remote()
         self._runner.run("git", "fetch", "--tags", "--force", REMOTE)
-        if not self._runner.succeeds("git", "merge-base", "--is-ancestor", self.commit, MAIN):
-            raise ReleaseError(f"{self.commit} isn't on {MAIN}: only main's commits are released")
-        released = [
+        if self.commit not in self._runner.run("git", "rev-list", "--first-parent", MAIN).split():
+            raise ReleaseError(
+                f"{self.commit} isn't on {MAIN}'s first-parent line: release the merge commit on main, not a pull "
+                "request's commit, whose self-test run tested another tree"
+            )
+        tagged = [
             tag for tag in self._runner.run("git", "tag", "--points-at", self.commit).split() if Version.parse(tag)
         ]
-        if released:
+        if tagged:
             raise ReleaseError(
-                f"{self.commit} is already released as {', '.join(released)}. To point a major tag at it: "
-                f'git push -f {REMOTE} "{self.commit}:refs/tags/v<major>"'
+                f"{self.commit} is already tagged {', '.join(tagged)}. If that release exists and only its major tag "
+                f'didn\'t move, move it by hand: git push -f {REMOTE} "{self.commit}:refs/tags/v<major>"'
+            )
+        if not self._runner.succeeds(
+            "git", "merge-base", "--is-ancestor", f"{self.current.tag}^{{commit}}", self.commit
+        ):
+            raise ReleaseError(
+                f"{self.commit} isn't newer than the latest release, {self.current.tag}: a release never goes "
+                f"backwards. To move {self.current.major_tag} back, roll back by hand (RELEASING.md, Rollback)"
+            )
+        existing = self._remote_tag(self.next.tag)
+        if existing:
+            raise ReleaseError(
+                f"The tag {self.next.tag} already exists, at {existing}, without a release: GitHub would release it "
+                "there and ignore the commit. A maintainer must look at it first"
             )
         self._check_self_test()
 
@@ -239,6 +297,7 @@ class Releaser:
             tag,
             "--generate-notes",
         )
+        self._created = True
         self._runner.run("git", "fetch", "--tags", "--force", REMOTE)
         tagged = self._runner.run("git", "rev-parse", "--verify", f"{tag}^{{commit}}")
         if tagged != self.commit:
@@ -252,6 +311,16 @@ class Releaser:
 
     # --- Private methods ---
 
+    def _check_remote(self) -> None:
+        url = self._runner.run("git", "remote", "get-url", REMOTE)
+        if not ORIGIN_URL.match(url):
+            raise ReleaseError(f"{REMOTE} is {url}, not {REPOSITORY}: run this in a clone of {REPOSITORY}")
+        enabled = self._runner.run("gh", "api", f"repos/{REPOSITORY}/immutable-releases", "--jq", ".enabled")
+        if enabled != "true":
+            raise ReleaseError(
+                f"Immutable releases are off for {REPOSITORY} (the API says {enabled!r}): a release's tag could move"
+            )
+
     def _check_self_test(self) -> None:
         runs = json.loads(
             self._runner.run(
@@ -264,16 +333,22 @@ class Releaser:
                 SELF_TEST,
                 "--commit",
                 self.commit,
+                "--event",
+                "push",
+                "--branch",
+                "main",
                 "--json",
                 "status,conclusion,url",
             )
         )
         if not runs:
-            raise ReleaseError(f"No self-test run on {self.commit} yet: wait for the run that the push to main started")
+            raise ReleaseError(
+                f"No self-test run of a push to main on {self.commit} yet: wait for the run that the merge started"
+            )
         newest = runs[0]
         if newest["status"] != "completed" or newest["conclusion"] != "success":
             raise ReleaseError(
-                f"The newest self-test run on {self.commit} is {newest['status']}"
+                f"The newest self-test run of the push to main on {self.commit} is {newest['status']}"
                 + (f", {newest['conclusion']}" if newest["conclusion"] else "")
                 + f": {newest['url']}"
             )
@@ -302,7 +377,8 @@ def main(part: str, commit: Optional[str]) -> None:
         releaser.move_major_tag()
         click.echo(f"Moved {releaser.next.major_tag} to {releaser.commit}")
     except ReleaseError as err:
-        raise click.ClickException(str(err)) from err
+        message = f"{err}\n{releaser.recovery}" if releaser.created else str(err)
+        raise click.ClickException(message) from err
 
 
 if __name__ == "__main__":

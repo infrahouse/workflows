@@ -27,8 +27,11 @@ REPOSITORY_ROOT = Path(__file__).parent.parent
 
 class FakeGit:
     """
-    A stand-in for git and gh around one release: the remote's tags, the releases, the self-test runs. It records
-    every command, and fails on any it doesn't know.
+    A stand-in for git and gh around one release: the remote and its tags, main's first-parent line, the releases,
+    the self-test runs. It records every command, and fails on any it doesn't know.
+
+    The commit to release, SHA, is on main's first-parent line after OLD, the latest release's commit, unless
+    ``first_parent`` or ``newer`` say otherwise.
     """
 
     # pylint: disable=too-many-instance-attributes,too-many-arguments
@@ -37,22 +40,31 @@ class FakeGit:
         *,
         releases: Optional[List[dict]] = None,
         runs: Optional[List[dict]] = None,
-        on_main: bool = True,
+        origin: str = "git@github.com:infrahouse/workflows.git",
+        immutable_releases: str = "true",
+        first_parent: bool = True,
+        newer: bool = True,
         points_at: str = "",
+        bare_tags: Optional[Dict[str, str]] = None,
         immutable: str = "true",
         tag_commit: Optional[str] = None,
         push_lands: bool = True,
+        fetch_after_create_fails: bool = False,
     ):
         self.calls: List[Tuple[str, ...]] = []
-        self.remote_tags: Dict[str, str] = {"v1": OLD}
+        self.remote_tags: Dict[str, str] = {"v1": OLD, **(bare_tags or {})}
         self.created: List[str] = []
         self._releases = RELEASES if releases is None else releases
         self._runs = GREEN if runs is None else runs
-        self._on_main = on_main
+        self._origin = origin
+        self._immutable_releases = immutable_releases
+        self._first_parent = first_parent
+        self._newer = newer
         self._points_at = points_at
         self._immutable = immutable
         self._tag_commit = tag_commit
         self._push_lands = push_lands
+        self._fetch_after_create_fails = fetch_after_create_fails
 
     # --- Public properties ---
 
@@ -67,7 +79,15 @@ class FakeGit:
         """Answer a command as git or gh would."""
         self.calls.append(args)
         if args == ("git", "fetch", "--tags", "--force", "origin"):
+            if self.created and self._fetch_after_create_fails:
+                raise ReleaseError("git fetch --tags --force origin failed: fatal: unable to access")
             return ""
+        if args == ("git", "remote", "get-url", "origin"):
+            return self._origin
+        if args == ("gh", "api", "repos/infrahouse/workflows/immutable-releases", "--jq", ".enabled"):
+            return self._immutable_releases
+        if args == ("git", "rev-list", "--first-parent", "origin/main"):
+            return f"{SHA}\n{OLD}" if self._first_parent else f"{OTHER}\n{OLD}"
         if args[:3] == ("git", "rev-parse", "--verify"):
             ref = args[3].removesuffix("^{commit}")
             if ref in self.created:
@@ -80,6 +100,8 @@ class FakeGit:
         if args[:3] == ("gh", "run", "list"):
             assert args[args.index("--commit") + 1] == SHA
             assert args[args.index("--workflow") + 1] == "self-test.yml"
+            assert args[args.index("--event") + 1] == "push"
+            assert args[args.index("--branch") + 1] == "main"
             return json.dumps(self._runs)
         if args == ("git", "log", "-1", "--format=%s", SHA):
             return "Merge pull request #3 from infrahouse/aleks/sec-46-slice-6-module-ci-v1-1"
@@ -90,8 +112,9 @@ class FakeGit:
             return f"{self.remote_tags[tag]}\trefs/tags/{tag}" if tag in self.remote_tags else ""
         if args[:3] == ("gh", "release", "create"):
             self.created.append(args[3])
+            self.remote_tags.setdefault(args[3], self._tag_commit or SHA)
             return f"https://github.com/infrahouse/workflows/releases/tag/{args[3]}"
-        if args[:2] == ("gh", "api"):
+        if args[:2] == ("gh", "api") and args[2].startswith("repos/infrahouse/workflows/releases/tags/"):
             return self._immutable
         if args[:4] == ("git", "push", "-f", "origin"):
             sha, ref = args[4].split(":")
@@ -103,8 +126,9 @@ class FakeGit:
     def succeeds(self, *args: str) -> bool:
         """Answer a yes-or-no command."""
         self.calls.append(args)
-        if args == ("git", "merge-base", "--is-ancestor", SHA, "origin/main"):
-            return self._on_main
+        if args[:3] == ("git", "merge-base", "--is-ancestor") and args[4] == SHA:
+            assert Version.parse(args[3].removesuffix("^{commit}")), args
+            return self._newer
         raise AssertionError(f"unexpected command: {args}")
 
 
@@ -180,9 +204,42 @@ def test_minor_release():
     assert ("gh", "release", "create", "v1.1.0", "--repo", "infrahouse/workflows", "--target", SHA, "--title",
             "v1.1.0", "--generate-notes") in git.calls  # fmt: skip
     assert git.pushed == [("git", "push", "-f", "origin", f"{SHA}:refs/tags/v1")]
-    assert git.remote_tags == {"v1": SHA}
+    assert git.remote_tags["v1"] == SHA
     create = git.calls.index(next(call for call in git.calls if call[:3] == ("gh", "release", "create")))
     assert git.calls.index(git.pushed[0]) > create
+    assert ("git", "merge-base", "--is-ancestor", "v1.0.0^{commit}", SHA) in git.calls
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "git@github.com:infrahouse/workflows.git",
+        "git@github.com:infrahouse/workflows",
+        "https://github.com/infrahouse/workflows.git",
+        "https://github.com/infrahouse/workflows",
+        "ssh://git@github.com/infrahouse/workflows.git",
+    ],
+)
+def test_origin_urls(origin: str):
+    """A clone of infrahouse/workflows over HTTPS or SSH passes the remote's check."""
+    full_release(FakeGit(origin=origin), "patch")
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        "git@github.com:infrahouse/workflows-fork.git",
+        "https://github.com/someone/workflows.git",
+        "https://github.example.com/infrahouse/workflows.git",
+        "/tmp/workflows.git",
+    ],
+)
+def test_other_remotes_stop_before_fetching(origin: str):
+    """Another remote stops the release before anything, even a fetch."""
+    git = FakeGit(origin=origin)
+    with pytest.raises(ReleaseError, match="not infrahouse/workflows"):
+        Releaser("patch", git).check()
+    assert ("git", "fetch", "--tags", "--force", "origin") not in git.calls
 
 
 def test_patch_release():
@@ -190,7 +247,7 @@ def test_patch_release():
     git = FakeGit()
     full_release(git, "patch")
     assert git.created == ["v1.0.1"]
-    assert git.remote_tags == {"v1": SHA}
+    assert git.remote_tags["v1"] == SHA
 
 
 def test_major_release_starts_its_own_tag():
@@ -203,7 +260,7 @@ def test_major_release_starts_its_own_tag():
     releaser.release()
     releaser.move_major_tag()
     assert git.created == ["v2.0.0"]
-    assert git.remote_tags == {"v1": OLD, "v2": SHA}
+    assert (git.remote_tags["v1"], git.remote_tags["v2"]) == (OLD, SHA)
 
 
 def test_latest_release_is_the_highest_published_version():
@@ -224,7 +281,7 @@ def test_commit_option():
     git = FakeGit()
     full_release(git, "patch", commit="abc1234")
     assert ("git", "rev-parse", "--verify", "abc1234^{commit}") in git.calls
-    assert git.remote_tags == {"v1": SHA}
+    assert git.remote_tags["v1"] == SHA
 
 
 def test_plan():
@@ -246,9 +303,13 @@ def test_plan():
 @pytest.mark.parametrize(
     "git, message",
     [
-        (FakeGit(on_main=False), "isn't on origin/main"),
-        (FakeGit(points_at="v1.0.0\nv1"), "already released as v1.0.0"),
-        (FakeGit(runs=[]), "No self-test run"),
+        (FakeGit(origin="git@github.com:someone/workflows.git"), "not infrahouse/workflows"),
+        (FakeGit(immutable_releases="false"), "Immutable releases are off"),
+        (FakeGit(first_parent=False), "isn't on origin/main's first-parent line"),
+        (FakeGit(points_at="v1.0.0\nv1"), "already tagged v1.0.0"),
+        (FakeGit(newer=False), "isn't newer than the latest release, v1.0.0"),
+        (FakeGit(bare_tags={"v1.1.0": OTHER}), f"The tag v1.1.0 already exists, at {OTHER}"),
+        (FakeGit(runs=[]), "No self-test run of a push to main"),
         (FakeGit(runs=[{"status": "in_progress", "conclusion": "", "url": "u"}]), "is in_progress"),
         (FakeGit(runs=[{"status": "completed", "conclusion": "failure", "url": "u"}]), "is completed, failure"),
         (FakeGit(runs=[{"status": "completed", "conclusion": "failure", "url": "u"}] + GREEN), "failure"),
@@ -256,7 +317,10 @@ def test_plan():
     ],
 )
 def test_check_refuses(git: FakeGit, message: str):
-    """A commit off main, already released, or without a green newest self-test run is refused before anything."""
+    """
+    Another remote, mutable releases, a commit off main's first-parent line, already tagged, older than the latest
+    release, a taken tag, or no green newest self-test run of the push to main: refused before anything.
+    """
     releaser = Releaser("minor", git)
     with pytest.raises(ReleaseError, match=message):
         releaser.check()
@@ -288,7 +352,7 @@ def test_major_tag_stays_when_the_release_is_wrong(git: FakeGit, message: str):
     with pytest.raises(ReleaseError, match=message):
         releaser.release()
     assert not git.pushed
-    assert git.remote_tags == {"v1": OLD}
+    assert git.remote_tags["v1"] == OLD
 
 
 def test_move_is_checked():
@@ -319,7 +383,7 @@ def test_cli_releases_after_yes(fake_git: FakeGit):
     assert "Release v1.1.0 and move v1?" in result.output
     assert "Released v1.1.0" in result.output
     assert f"Moved v1 to {SHA}" in result.output
-    assert fake_git.remote_tags == {"v1": SHA}
+    assert fake_git.remote_tags["v1"] == SHA
 
 
 @pytest.mark.parametrize("answer", ["n\n", "\n"])
@@ -341,6 +405,34 @@ def test_cli_failed_check(monkeypatch: pytest.MonkeyPatch):
     assert "Release v" not in result.output
 
 
+@pytest.mark.parametrize(
+    "git, message",
+    [
+        (FakeGit(fetch_after_create_fails=True), "git fetch --tags --force origin failed"),
+        (FakeGit(tag_commit=OTHER), f"v1.1.0 is at {OTHER}"),
+        (FakeGit(push_lands=False), f"v1 is at {OLD}"),
+    ],
+)
+def test_cli_failure_after_the_release(monkeypatch: pytest.MonkeyPatch, git: FakeGit, message: str):
+    """A failure after the release is created says the release exists, and how to move the major tag by hand."""
+    monkeypatch.setattr(release, "CommandRunner", lambda: git)
+    result = CliRunner().invoke(main, ["minor"], input="y\n")
+    assert result.exit_code == 1
+    assert message in result.output
+    assert "The release v1.1.0 exists" in result.output
+    assert f'git push -f origin "{SHA}:refs/tags/v1"' in result.output
+    assert "Moved v1" not in result.output
+
+
+def test_cli_failure_before_the_release_has_no_recovery(monkeypatch: pytest.MonkeyPatch):
+    """A failure before the release is created says nothing about one."""
+    monkeypatch.setattr(release, "CommandRunner", lambda: FakeGit(newer=False))
+    result = CliRunner().invoke(main, ["minor"], input="y\n")
+    assert result.exit_code == 1
+    assert "isn't newer" in result.output
+    assert "exists" not in result.output
+
+
 def test_cli_refuses_unknown_part():
     """Only patch, minor and major."""
     result = CliRunner().invoke(main, ["micro"])
@@ -359,6 +451,13 @@ def test_command_runner_raises_with_stderr():
     """A failed command raises ReleaseError with its standard error."""
     with pytest.raises(ReleaseError, match="went wrong"):
         CommandRunner().run("sh", "-c", "echo went wrong >&2; exit 3")
+
+
+@pytest.mark.parametrize("method", ["run", "succeeds"])
+def test_command_runner_times_out(method: str):
+    """A command that hangs, like a stalled fetch, fails the release instead of hanging it."""
+    with pytest.raises(ReleaseError, match="took more than 0.2 s"):
+        getattr(CommandRunner(timeout=0.2), method)("sleep", "5")
 
 
 @pytest.mark.parametrize("command, expected", [(("true",), True), (("false",), False)])

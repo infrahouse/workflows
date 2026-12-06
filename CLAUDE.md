@@ -54,7 +54,7 @@ uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
   tag is annotated (`gh api repos/<owner>/<repo>/git/ref/tags/<tag>`, then `git/tags/<sha>` if its type is `tag`).
 - Don't call another repository's reusable workflow; bring its job in, with its actions pinned (as
   `vulnerability-scanner-public.yml` does with Google's OSV workflow).
-- `make lint` runs the pin check; the `workflow-lint` self-test runs it on every pull request.
+- `make lint` runs the pin check over `.github/`; the `workflow-lint` self-test runs it on every pull request.
 
 ## Self-tests call the workflows by local path
 
@@ -64,8 +64,9 @@ pin the reference. The self-tests use no AWS role and no secrets: `role-arn` is 
 `secrets: inherit`. They run on every pull request, Renovate's included, and on every push to `main`, so the commit a
 maintainer promotes has its own run.
 
-A new workflow gets a self-test. A new input that only a test needs must not weaken the workflow for real callers
-(see the empty `role-arn` and `publish-command` in README.md).
+A new workflow gets a self-test. Don't add an input that only a test needs if it could weaken the workflow for real
+callers: the CD self-test runs the real `ih-registry upload` step against a stand-in in the fixture's `bin/`, which
+the fixture's `make bootstrap` puts on the job's `PATH`, instead of an input that replaces the command.
 
 ## Releases
 

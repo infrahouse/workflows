@@ -35,8 +35,9 @@ The design is "Design: pinning GitHub Actions in one place (SEC-46 slice 6)", at
 
 The two scanners replace the templates of the same names in github-control's `modules/plain-repo/files/`.
 
-Secrets reach a shared workflow through `secrets: inherit`. A caller must grant at least the permissions a workflow
-lists; the workflow can't use more than the caller grants. Concurrency stays in the caller.
+A workflow that reads a secret gets it from the caller through `secrets: inherit`; only module CI does. A caller must
+grant at least the permissions a workflow lists; the workflow can't use more than the caller grants. Concurrency stays
+in the caller.
 
 A job in a called workflow reports its check as `<caller job> / <called job>`, for example
 `terraform / Terraform Test`. A repository's required checks change when it starts calling a shared workflow.
@@ -48,7 +49,8 @@ Lints and tests a Terraform module: checkout, AWS credentials from an OIDC role,
 
 **Permissions:** `id-token: write`, `contents: read`.
 
-**Secrets:** `GH_TOKEN`, if the caller has one, is the job's `GITHUB_TOKEN` environment variable.
+**Secrets:** `GH_TOKEN`, if the caller has one, is the `GITHUB_TOKEN` environment variable of the three `make` steps
+(empty otherwise). The actions don't get it.
 
 | Input | Default | Description |
 | --- | --- | --- |
@@ -64,6 +66,12 @@ Lints and tests a Terraform module: checkout, AWS credentials from an OIDC role,
 | `lint-target` | `lint` | Make target(s) of the code style check, separated by spaces. |
 | `test-target` | `test` | Make target(s) of the tests, separated by spaces. |
 | `working-directory` | `.` | Where the make targets run, relative to the repository root. |
+
+A caller that names its role session differently writes the name in `with:`, expressions included, for example
+`role-session-name: ${{ github.event.repository.name }}-${{ github.run_id }}`. A caller's `env` context isn't available
+in `with:`, so a name kept in `env.SESSION_NAME` today is written out inline.
+
+This is terraform-aws-state-bucket's CI, whose other values are all the defaults:
 
 ```yaml
 ---
@@ -84,7 +92,7 @@ jobs:
   terraform:
     uses: infrahouse/workflows/.github/workflows/terraform-module-ci.yml@v1
     with:
-      role-arn: "arn:aws:iam::303467602807:role/secret-tester"
+      role-arn: "arn:aws:iam::303467602807:role/state-bucket-tester"
     secrets: inherit
 ```
 
@@ -112,7 +120,7 @@ Publishes a module to registry.infrahouse.com when a tag is pushed: checkout, th
 
 **Permissions:** `id-token: write`, `contents: read`.
 
-**Secrets:** none of its own; `secrets: inherit` passes the caller's.
+**Secrets:** none. The caller needs no `secrets: inherit`.
 
 | Input | Default | Description |
 | --- | --- | --- |
@@ -124,7 +132,11 @@ Publishes a module to registry.infrahouse.com when a tag is pushed: checkout, th
 | `environment` | `production` | Deployment environment. The registry role trusts `production` only. |
 | `python-version` | `"3.14"` | Python for `actions/setup-python`. `""` skips the step. |
 | `working-directory` | `.` | Where `make bootstrap` and the upload run. |
-| `publish-command` | `ih-registry upload` | The command that publishes. Only the self-test changes it. |
+
+`ih-registry` is infrahouse-toolkit's: the self-hosted runners have it, and a module whose requirements list
+infrahouse-toolkit installs it in `make bootstrap`.
+
+This is terraform-aws-s3-bucket's CD, whose values are all the defaults:
 
 ```yaml
 ---
@@ -143,8 +155,7 @@ jobs:
   publish:
     uses: infrahouse/workflows/.github/workflows/terraform-module-cd.yml@v1
     with:
-      role-arn: "arn:aws:iam::493370826424:role/ih-tf-terraform-aws-secret-github"
-    secrets: inherit
+      role-arn: "arn:aws:iam::493370826424:role/ih-tf-terraform-aws-s3-bucket-github"
 ```
 
 ### `vulnerability-scanner-public.yml`
@@ -161,9 +172,15 @@ brought in with its actions pinned by SHA. It uploads no SARIF. The job is named
 | --- | --- | --- |
 | `scan-args` | `--config osv-scanner.toml` | Arguments to osv-scanner. |
 
-The default is the arguments public repositories pass today. They name no path to scan, and no repository checked
-has an `osv-scanner.toml`: osv-scanner fails to read the config and scans nothing, and the reporter then finds no
-results and passes. To scan, pass paths, for example `-r ./` (the self-test does).
+The default is the arguments public repositories pass today, and it scans nothing, with or without a config file:
+
+- without an `osv-scanner.toml`, as in most repositories: "Failed to read config file: open osv-scanner.toml: no such
+  file or directory", exit 127;
+- with one (infrahouse-toolkit, osv-scanner, terraform-aws-sqs-ecs): "No package sources found", exit 128, because
+  the arguments name no path.
+
+The scanner step may fail, as in Google's workflow; the reporter then finds no results and passes. To scan, pass
+paths, for example `-r ./` (the self-test does).
 
 ```yaml
 ---
@@ -225,15 +242,19 @@ tests the commit under review. It uses no AWS role and no secrets.
 | Check | What it runs |
 | --- | --- |
 | `module-ci / Terraform Test` | Module CI on the fixture in `tests/fixtures/terraform-module`, `role-arn: ""`. |
-| `module-cd / Publish Module` | Module CD on the fixture, without a role, an environment or the upload. |
+| `module-cd / Publish Module` | Module CD on the fixture: no role, no environment, a stand-in `ih-registry`. |
 | `scanner-public / osv-scan` | The public scanner with today's arguments. |
 | `scanner-public-scan / osv-scan` | The public scanner with `-r ./`: it scans this repository's `requirements.txt`. |
 | `scanner-private / osv-scan` | The private scanner on the self-hosted runners. |
 | `workflow-lint` | `make lint test`: yamllint, actionlint, the pin check, black, pylint, pytest. |
 
-The pin check, [`scripts/check_action_pins.py`](scripts/check_action_pins.py), fails on any `uses:` outside `./`
-that isn't a full commit SHA with a `# vX.Y.Z` comment. It skips `.github/workflows/vuln-scanner-pr.yml`, which
-github-control pushes here and pins itself.
+The CD self-test runs the workflow's real `ih-registry upload` step. The fixture's `make bootstrap` puts its `bin/`
+first on the job's `PATH`, so the step runs `tests/fixtures/terraform-module/bin/ih-registry`, a stand-in that
+publishes nothing and fails unless it is called with exactly `upload`.
+
+The pin check, [`scripts/check_action_pins.py`](scripts/check_action_pins.py), runs over `.github/` and fails on any
+`uses:` that isn't local (`./...`, without `..`) or a full commit SHA with a `# vX.Y.Z` comment. It skips
+`.github/workflows/vuln-scanner-pr.yml`, which github-control pushes here and pins itself.
 
 On a workstation, in a virtualenv:
 

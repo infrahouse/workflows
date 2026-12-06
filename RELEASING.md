@@ -8,6 +8,12 @@ Tag rulesets (managed by github-control) let only the `maintainers` team create,
 nobody move or delete a release tag `vX.Y.Z`. Immutable releases are on, so a published release and its tag can't
 change.
 
+**`v1` is a plain tag, never a release.** Never publish a GitHub release named `v1` (or `v2`): it would be immutable,
+and its tag could no longer move.
+
+The commands work in bash and in zsh (the macOS default). Each `${VAR:?}` stops the command when the variable is
+empty, for example in a new terminal: `git push -f origin ":refs/tags/v1"` would delete `v1`.
+
 ## Promotion
 
 After a pull request merges into `main`:
@@ -33,18 +39,21 @@ After a pull request merges into `main`:
 
    ```bash
    VERSION=v1.N.M
-   gh release create "$VERSION" --repo infrahouse/workflows --target "$SHA" --title "$VERSION" --generate-notes
+   [[ "$VERSION" =~ ^v1\.[0-9]+\.[0-9]+$ ]] && gh release create "$VERSION" --repo infrahouse/workflows \
+     --target "${SHA:?}" --title "$VERSION" --generate-notes
    git fetch --tags --force origin
    git rev-parse "$VERSION^{commit}"
    gh api "repos/infrahouse/workflows/releases/tags/$VERSION" --jq .immutable
    ```
 
-   `git rev-parse` must print `$SHA`, and the API `true`.
+   Replace `v1.N.M` with the version: the `[[ ... ]]` test refuses anything that isn't `v1.<minor>.<patch>`, so the
+   placeholder, or `v1`, never becomes a release, which couldn't be removed. `git rev-parse` must print `$SHA`, and the
+   API `true`.
 
 4. Move `v1` to it:
 
    ```bash
-   git push -f origin "$SHA:refs/tags/v1"
+   git push -f origin "${SHA:?}:refs/tags/v1"
    git ls-remote origin refs/tags/v1
    ```
 
@@ -60,11 +69,13 @@ workflows are what broke:
 ```bash
 git fetch --tags --force origin
 PREVIOUS=v1.N.M
-git push -f origin "$(git rev-parse "$PREVIOUS^{commit}"):refs/tags/v1"
+PREVIOUS_SHA=$(git rev-parse --verify "${PREVIOUS:?}^{commit}")
+git push -f origin "${PREVIOUS_SHA:?}:refs/tags/v1"
 git ls-remote origin refs/tags/v1
 ```
 
-`PREVIOUS` is the last good release; `git ls-remote` must print its commit.
+`PREVIOUS` is the last good release; `git ls-remote` must print `$PREVIOUS_SHA`. If `PREVIOUS` names no release,
+`git rev-parse` fails, and the push stops instead of deleting `v1`.
 
 **Never delete and recreate `v1`.** Between the two, every caller's run fails to resolve `@v1`. Always move it with
 `git push -f`.
@@ -81,5 +92,5 @@ release.
   new required input, more `permissions`, or a renamed workflow file or job, which renames the callers' checks.
 
 A major release gets its own moving tag, `v2`, promoted and rolled back the same way
-(`git push -f origin "$SHA:refs/tags/v2"`). `v1` stays where it is, and callers move to `@v2` deliberately, with
+(`git push -f origin "${SHA:?}:refs/tags/v2"`). `v1` stays where it is, and callers move to `@v2` deliberately, with
 their required checks updated in github-control.

@@ -1,0 +1,110 @@
+---
+# Terraform module CD: publish a module to registry.infrahouse.com when a tag is pushed.
+#
+# A module repository calls it from its own .github/workflows/terraform-CD.yml:
+#
+#   on:  # yamllint disable-line rule:truthy
+#     push:
+#       tags:
+#         - "*"
+#   permissions:
+#     id-token: write
+#     contents: read
+#   jobs:
+#     publish:
+#       uses: infrahouse/workflows/.github/workflows/terraform-module-cd.yml@v1
+#       with:
+#         role-arn: "arn:aws:iam::493370826424:role/ih-tf-terraform-aws-secret-github"
+#       secrets: inherit
+#
+# Every action is pinned to a full commit SHA. See README.md for the inputs.
+name: Terraform module CD
+
+on:  # yamllint disable-line rule:truthy
+  workflow_call:
+    inputs:
+      role-arn:
+        description: >-
+          The module's registry role, e.g. arn:aws:iam::493370826424:role/ih-tf-terraform-aws-secret-github.
+          An empty string skips the AWS credentials step (the self-test does; an upload then has no credentials).
+        type: string
+        required: true
+      aws-region:
+        description: AWS region of the assumed role's session.
+        type: string
+        default: us-west-1
+      role-session-name:
+        description: Session name of the assumed role, as CloudTrail records it.
+        type: string
+        default: github-actions
+      timeout-minutes:
+        description: Job timeout, in minutes.
+        type: number
+        default: 60
+      runs-on:
+        description: Runner labels, as JSON. A list, e.g. '["self-hosted", "Linux"]', or a string, '"ubuntu-latest"'.
+        type: string
+        default: '["self-hosted", "Linux", "noble"]'
+      environment:
+        description: >-
+          Deployment environment of the job. The registry role trusts the production environment only.
+          An empty string runs the job without one.
+        type: string
+        default: production
+      python-version:
+        description: Python version for actions/setup-python. An empty string skips the step.
+        type: string
+        default: "3.14"
+      working-directory:
+        description: Directory, relative to the repository root, where `make bootstrap` and the upload run.
+        type: string
+        default: "."
+      publish-command:
+        description: >-
+          The command that publishes the module. Change it only to test this workflow without publishing,
+          as the self-test does.
+        type: string
+        default: ih-registry upload
+
+# The same permissions as the module CD workflows this replaces. A caller must grant both.
+permissions:
+  id-token: write  # OIDC token for configure-aws-credentials
+  contents: read
+
+jobs:
+  publish:
+    name: Publish Module
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    environment: ${{ inputs.environment }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+
+      - name: Configure AWS Credentials
+        if: inputs.role-arn != ''
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708  # v5.1.1
+        with:
+          role-to-assume: ${{ inputs.role-arn }}
+          role-session-name: ${{ inputs.role-session-name }}
+          aws-region: ${{ inputs.aws-region }}
+
+      - name: Set up Python
+        if: inputs.python-version != ''
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      - name: Setup Python Environment
+        run: make bootstrap
+
+      - name: Publish module
+        env:
+          PUBLISH_COMMAND: ${{ inputs.publish-command }}
+        run: bash -eo pipefail -c "$PUBLISH_COMMAND"

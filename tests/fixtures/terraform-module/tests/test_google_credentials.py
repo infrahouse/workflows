@@ -144,3 +144,4 @@ def test_subject_token_from_github(google_inputs: GoogleInputs):
     assert claims["repository"] == repository
     assert claims["job_workflow_ref"].startswith(f"{repository}/.github/workflows/terraform-module-ci.yml@")
     print(f"OIDC token from the credential source: aud={claims['aud']}, job_workflow_ref={claims['job_workflow_ref']}")
+    print(f"It is valid for {claims['exp'] - claims['iat']} s; Google's library fetches a new one for each exchange.")

@@ -287,8 +287,12 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           directory="$RUNNER_TEMP/terraform-module-ci-google"
+          if [ ! -e "$directory" ] && [ ! -L "$directory" ]; then
+            echo "Nothing to remove: $directory isn't there"
+            exit 0
+          fi
           rm -rf -- "$directory"
-          if [ -e "$directory" ]; then
+          if [ -e "$directory" ] || [ -L "$directory" ]; then
             echo "::error::$directory is still there"
             exit 1
           fi

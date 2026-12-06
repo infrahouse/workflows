@@ -322,6 +322,19 @@ def test_replaces_a_stale_directory(workflow: ModuleCiWorkflow, runner_temp: Pat
     assert json.loads((stale / "credentials.json").read_text(encoding="utf-8")) == EXPECTED_CONFIGURATION
 
 
+def test_replaces_a_link_in_its_place(workflow: ModuleCiWorkflow, runner_temp: Path, tmp_path: Path):
+    """A symbolic link where the directory should be is replaced by a new directory; nothing is written through it."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (runner_temp / "terraform-module-ci-google").symlink_to(elsewhere)
+
+    assert workflow.run(CONFIGURE, configure_env(runner_temp), runner_temp).returncode == 0
+    directory = runner_temp / "terraform-module-ci-google"
+    assert not directory.is_symlink()
+    assert stat.S_IMODE(directory.lstat().st_mode) == 0o700
+    assert not list(elsewhere.iterdir())
+
+
 @pytest.mark.parametrize(
     "overrides, error",
     [
@@ -408,7 +421,7 @@ def test_removes_the_credential_configuration(workflow: ModuleCiWorkflow, runner
     result = workflow.run(REMOVE, {"RUNNER_TEMP": str(runner_temp)}, runner_temp)
     assert result.returncode == 0, result.stdout + result.stderr
     assert not (runner_temp / "terraform-module-ci-google").exists()
-    assert "Removed" in result.stdout
+    assert result.stdout == f"Removed {runner_temp}/terraform-module-ci-google\n"
 
 
 def test_removes_it_after_a_failed_test_step(workflow: ModuleCiWorkflow, runner_temp: Path, tmp_path: Path):
@@ -421,11 +434,26 @@ def test_removes_it_after_a_failed_test_step(workflow: ModuleCiWorkflow, runner_
     assert workflow.run(TESTS, {**env, "PATH": make.path}, tmp_path).returncode == 2
     assert make.env["GOOGLE_APPLICATION_CREDENTIALS"] == credentials
 
-    assert workflow.run(REMOVE, {"RUNNER_TEMP": str(runner_temp)}, runner_temp).returncode == 0
+    result = workflow.run(REMOVE, {"RUNNER_TEMP": str(runner_temp)}, runner_temp)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.startswith("Removed ")
     assert not (runner_temp / "terraform-module-ci-google").exists()
+
+
+def test_removes_a_link_in_its_place(workflow: ModuleCiWorkflow, runner_temp: Path, tmp_path: Path):
+    """A symbolic link where the directory should be is removed, and what it points to is left alone."""
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "keep").write_text("keep", encoding="utf-8")
+    (runner_temp / "terraform-module-ci-google").symlink_to(elsewhere)
+    result = workflow.run(REMOVE, {"RUNNER_TEMP": str(runner_temp)}, runner_temp)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert not (runner_temp / "terraform-module-ci-google").is_symlink()
+    assert (elsewhere / "keep").exists()
 
 
 def test_removal_without_credentials_passes(workflow: ModuleCiWorkflow, runner_temp: Path):
     """When the Configure step failed before writing anything, the last step has nothing to remove, and passes."""
     result = workflow.run(REMOVE, {"RUNNER_TEMP": str(runner_temp)}, runner_temp)
     assert result.returncode == 0, result.stdout + result.stderr
+    assert result.stdout.startswith("Nothing to remove: ")

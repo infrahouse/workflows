@@ -44,9 +44,6 @@ test:  ## Validate the module and run the tests
 .PHONY: test-google
 test-google: GOOGLE_ARGS = $(GOOGLE_SELF_TEST_ARGS)
 test-google: test  ## As test, expecting the Google credentials of the module-ci-google self-test
-	@echo "TEMPORARY: the test step fails after its checks, to show the last step removing the credentials"
-	@ls -l "$$GOOGLE_APPLICATION_CREDENTIALS"
-	@exit 1
 
 .PHONY: clean
 clean:  ## Remove the virtualenv, Terraform's files and caches

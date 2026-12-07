@@ -24,8 +24,8 @@ ticket SEC-46; [README.md](README.md) documents each workflow's inputs, secrets 
 ```bash
 make bootstrap          # Install the Python dependencies (in a virtualenv)
 make lint               # yamllint, actionlint, the pin check, black, pylint
-make test               # Test the pin check and module CI's step scripts (pytest)
-make test-fixture       # Run the fixture module's bootstrap, lint and test, as the module CI self-test does
+make test               # Test the pin check, the release script, module CI's and the drift workflow's steps
+make test-fixture       # Run the fixture module's bootstrap, lint and test; plan the drift fixture's environments
 make format             # black and terraform fmt
 make release-minor      # A maintainer's promotion (also release-patch, release-major); see RELEASING.md
 make clean              # Remove caches and the fixture's files
@@ -36,6 +36,10 @@ make clean              # Remove caches and the fixture's files
 ## Layout
 
 - `.github/workflows/terraform-module-ci.yml`, `terraform-module-cd.yml`: a Terraform module's CI and CD.
+- `.github/workflows/terraform-drift.yml`: the drift workflow of every Terraform root repository (IH-216). It plans as
+  the caller's CI does and sets `drift` from `ih-plan has-changes`; on `main` with drift, `config-drift-pr` runs
+  `ih-github config-drift-pr` in the caller's `config-drift` environment. Its tests are in
+  `tests/test_terraform_drift.py`.
 - `.github/workflows/vulnerability-scanner-public.yml`, `vulnerability-scanner-private.yml`: the OSV scanner for public
   repositories, and `ih-github scan` on the self-hosted runners for private ones.
 - `.github/workflows/self-test.yml`: the self-tests.
@@ -44,6 +48,8 @@ make clean              # Remove caches and the fixture's files
 - `tests/test_terraform_module_ci.py`: which module CI steps get which secrets, and its Google steps' scripts, run.
 - `tests/fixtures/terraform-module/`: the fixture module the module CI and CD self-tests run against. Its `ci_env.py`
   checks each step's variables in a job; `tests/test_google_credentials.py` checks the Google credential file.
+- `tests/fixtures/terraform-root/`: the root configuration the drift self-tests plan, without AWS. Its environments
+  `in-sync` and `drifted` share it and differ only in their committed state.
 
 ## The pinning rule
 
@@ -82,6 +88,11 @@ commit. Never call them there as `infrahouse/workflows/...@v1`: that tests the r
 pin the reference. The self-tests use no AWS role and no secrets: `role-arn` is empty, and no job passes
 `secrets: inherit`. They run on every pull request, Renovate's included, and on every push to `main`, so the commit a
 maintainer promotes has its own run.
+
+No self-test may reach `terraform-drift.yml`'s `config-drift-pr`, the only job that names the `config-drift`
+environment: GitHub would create the environment here, unprotected. It runs only on `main` with drift, so the fixture
+environment with drift never runs on `main` (`if: github.ref != 'refs/heads/main'`), and nothing here names an
+environment.
 
 A new workflow gets a self-test. Don't add an input that only a test needs if it could weaken the workflow for real
 callers: the CD self-test runs the real `ih-registry upload` step against a stand-in in the fixture's `bin/`, which

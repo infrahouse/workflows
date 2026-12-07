@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# A caller's own ih-plan, as a caller's `make bootstrap` may install it with an infrahouse-toolkit older than the drift
+# check needs: the service repositories' requirements had `infrahouse-toolkit ~= 2.59`, without `ih-plan has-changes`.
+# The drift fixture's `make bootstrap` puts this directory first on the job's PATH. terraform-drift.yml must run the
+# ih-plan of its own infrahouse-toolkit, never this one, which fails.
+echo "ih-plan decoy ($0): the drift workflow ran the caller's ih-plan, not its own infrahouse-toolkit's" >&2
+exit 1

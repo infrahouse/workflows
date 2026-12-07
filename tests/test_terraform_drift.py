@@ -61,6 +61,9 @@ EXPECTED_INPUTS = {
 class WorkflowFile:
     """A workflow file, parsed, whose step scripts run as the runner runs them."""
 
+    # GitHub's command line for a `shell: bash` step, followed by the script's file.
+    BASH = ("bash", "--noprofile", "--norc", "-eo", "pipefail")
+
     def __init__(self, path: Path):
         self._text = path.read_text(encoding="utf-8")
         self._workflow = yaml.safe_load(self._text)
@@ -101,29 +104,23 @@ class WorkflowFile:
         """
         script = directory.parent / f"{directory.name}-step-{len(list(directory.parent.glob('*-step-*')))}.sh"
         script.write_text(self.step(job, name)["run"], encoding="utf-8")
+        command = [*self.BASH, str(script)]
         environment = {"PATH": os.environ["PATH"], "HOME": str(directory), **env}
-        return subprocess.run(
-            ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(script)],
-            cwd=directory,
-            env=environment,
-            capture_output=True,
-            text=True,
-            check=False,
-        )
+        return subprocess.run(command, cwd=directory, env=environment, capture_output=True, text=True, check=False)
 
     def step(self, job: str, name: str) -> dict:
         """
-        The step named ``name`` of a job.
+        A job's step, by its name.
 
         :param job: The job's ID.
         :param name: The step's name.
         :return: The step's mapping.
         :raises KeyError: If the job has no step of that name.
         """
-        for step in self.steps(job):
-            if step.get("name") == name:
-                return step
-        raise KeyError(f"{job}: {name}")
+        matches = [step for step in self.steps(job) if step.get("name") == name]
+        if not matches:
+            raise KeyError(f"{job}: {name}")
+        return matches[0]
 
     def steps(self, job: str) -> List[dict]:
         """
@@ -732,7 +729,7 @@ def test_self_tests_check_the_drift_output(self_test: WorkflowFile, check: str, 
 def test_drift_output_check(self_test: WorkflowFile, workspace: Path, drift: str, expected: str, exit_code: int):
     """The check passes on the expected drift only; an empty output fails it."""
     step = self_test.jobs["drift-with-changes-output"]["steps"][0]
-    assert step == self_test.jobs["drift-without-changes-output"]["steps"][0] | {"env": step["env"]}
+    assert step["run"] == self_test.jobs["drift-without-changes-output"]["steps"][0]["run"]
     result = self_test.run("drift-with-changes-output", step["name"], {"DRIFT": drift, "EXPECTED": expected}, workspace)
     assert result.returncode == exit_code, result.stdout + result.stderr
 

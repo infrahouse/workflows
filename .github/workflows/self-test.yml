@@ -57,6 +57,63 @@ jobs:
       environment: ""
       working-directory: tests/fixtures/terraform-module
 
+  # The drift workflow on the drift fixture's environments, which plan without AWS: no role, no CI environment. Each
+  # job's fixture `make bootstrap` checks the job's virtualenv and puts a decoy ih-plan, which fails, first on the
+  # PATH: the drift check must run its own infrahouse-toolkit's. The next job checks the workflow's drift output.
+  #
+  # config-drift-pr runs on main when drift is true, and would create a config-drift environment here, unprotected:
+  # GitHub creates an environment for the first job that names it. So the environment whose plan has changes is never
+  # checked on main, and on a pull request, whose ref isn't main, config-drift-pr is skipped. The one without changes
+  # runs on main too, where only drift keeps config-drift-pr from running.
+  drift-without-changes:
+    uses: ./.github/workflows/terraform-drift.yml
+    permissions:
+      contents: read
+      id-token: write  # the called workflow asks for it; with an empty role-arn nothing uses it
+    with:
+      env: self-test
+      ci-environment: ""
+      role-arn: ""
+      working-directory: tests/fixtures/terraform-root/environments/in-sync
+
+  drift-without-changes-output:
+    needs: drift-without-changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the drift output
+        env:
+          DRIFT: ${{ needs.drift-without-changes.outputs.drift }}
+          EXPECTED: "false"
+        run: |
+          echo "drift is '$DRIFT', expected '$EXPECTED'"
+          test "$DRIFT" = "$EXPECTED"
+
+  drift-with-changes:
+    if: github.ref != 'refs/heads/main'
+    uses: ./.github/workflows/terraform-drift.yml
+    permissions:
+      contents: read
+      id-token: write  # the called workflow asks for it; with an empty role-arn nothing uses it
+    with:
+      env: self-test
+      ci-environment: ""
+      role-arn: ""
+      working-directory: tests/fixtures/terraform-root/environments/drifted
+
+  drift-with-changes-output:
+    needs: drift-with-changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check the drift output
+        env:
+          DRIFT: ${{ needs.drift-with-changes.outputs.drift }}
+          EXPECTED: "true"
+        run: |
+          echo "drift is '$DRIFT', expected '$EXPECTED'"
+          test "$DRIFT" = "$EXPECTED"
+
   # The public scanner as callers run it today, with the default scan arguments.
   scanner-public:
     uses: ./.github/workflows/vulnerability-scanner-public.yml

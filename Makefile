@@ -2,8 +2,10 @@
 
 # The file github-control pushes here and pins itself (see CLAUDE.md); the pin check skips it.
 MANAGED_WORKFLOWS ?= .github/workflows/vuln-scanner-pr.yml
-PYTHON_FILES ?= scripts tests/test_check_action_pins.py tests/test_release.py tests/test_terraform_module_ci.py \
-	tests/fixtures/terraform-module/ci_env.py tests/fixtures/terraform-module/tests
+PYTHON_FILES ?= scripts tests/test_check_action_pins.py tests/test_release.py tests/test_terraform_drift.py \
+	tests/test_terraform_module_ci.py tests/fixtures/terraform-module/ci_env.py tests/fixtures/terraform-module/tests
+# The drift fixture's two environments: the plan of the first has no changes, the second's has.
+DRIFT_FIXTURE := tests/fixtures/terraform-root/environments
 
 .PHONY: help
 help:  ## Show this help
@@ -26,12 +28,14 @@ lint:  ## yamllint, actionlint, the pin check, black and pylint
 	pylint $(PYTHON_FILES)
 
 .PHONY: test
-test:  ## Test the pin check, the release script and module CI's step scripts
+test:  ## Test the pin check, the release script, and module CI's and the drift workflow's step scripts
 	pytest -v
 
 .PHONY: test-fixture
-test-fixture:  ## Run the fixture module's targets, as the module CI self-test does (needs terraform)
+test-fixture:  ## Run the fixture module's targets, and plan the drift fixture's environments (needs terraform)
 	$(MAKE) -C tests/fixtures/terraform-module bootstrap lint test
+	$(MAKE) -C $(DRIFT_FIXTURE)/in-sync expect-no-changes
+	$(MAKE) -C $(DRIFT_FIXTURE)/drifted expect-changes
 
 # Release targets, for a maintainer after a pull request merges (RELEASING.md): each checks main's commit and its
 # self-test run, shows the plan, asks, creates the immutable release vX.Y.Z, then moves the major tag (v1) to it.
@@ -60,3 +64,5 @@ clean:  ## Remove caches and the fixture's files
 	find . -type d -name __pycache__ -not -path "./.venv/*" -exec rm -rf {} +
 	rm -rf .pytest_cache
 	$(MAKE) -C tests/fixtures/terraform-module clean
+	$(MAKE) -C $(DRIFT_FIXTURE)/in-sync clean
+	$(MAKE) -C $(DRIFT_FIXTURE)/drifted clean

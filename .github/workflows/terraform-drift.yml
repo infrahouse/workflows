@@ -1,0 +1,257 @@
+---
+# Terraform drift detection: the drift workflow of every Terraform root repository (IH-216).
+#
+# The first job plans the root configuration as the repository's CI does and sets `drift` from the saved plan. It
+# writes nothing. On main, when the plan has changes, the second job opens the environment's drift pull request, or
+# pushes a new empty commit to the open one, as the GitHub App infrahouse-config-drift, so that CI plans it.
+#
+# A repository calls it on a schedule, from its own .github/workflows/terraform-drift.yml. A terraform_aws
+# repository, one root configuration at its root, planned by CI's role ih-tf-<repository>-github:
+#
+#   on:  # yamllint disable-line rule:truthy
+#     workflow_dispatch:
+#     schedule:
+#       - cron: "41 11 * * *"
+#   permissions:
+#     contents: read
+#     id-token: write
+#   jobs:
+#     drift:
+#       concurrency:
+#         group: terraform-drift
+#         cancel-in-progress: false
+#       uses: infrahouse/workflows/.github/workflows/terraform-drift.yml@v1
+#       with:
+#         env: production
+#         ci-environment: continuous-integration
+#         role-arn: "arn:aws:iam::<account>:role/ih-tf-<repository>-github"
+#
+# Every action is pinned to a full commit SHA. See README.md for the inputs, the service repositories' caller, and
+# what a calling repository must have.
+name: Terraform drift detection
+
+on:  # yamllint disable-line rule:truthy
+  workflow_call:
+    inputs:
+      env:
+        description: >-
+          The environment's name: the drift branch is config-drift/<env>, and the drift commit and pull request
+          name it. Letters, digits, '.', '_' and '-'.
+        type: string
+        required: true
+      ci-environment:
+        description: >-
+          Deployment environment of the drift check, the caller's CI environment: the one CI's role trusts, e.g.
+          continuous-integration or continuous-integration-<env>. An empty string runs the check without one.
+        type: string
+        required: true
+      role-arn:
+        description: >-
+          CI's role, which plans, assumed through OIDC: ih-tf-<repository>-github, or the environment's from
+          the service repositories' ROLE_GITHUB. An empty string skips the AWS credentials step.
+        type: string
+        required: true
+      working-directory:
+        description: >-
+          The root configuration, relative to the repository root: where .terraform-version is, and where
+          `make bootstrap` and `make plan` run. environments/<env> in a service repository.
+        type: string
+        default: "."
+      aws-region:
+        description: AWS region of the assumed roles' sessions.
+        type: string
+        default: us-west-1
+      role-session-name:
+        description: Session name of CI's role, as CloudTrail records it.
+        type: string
+        default: terraform-drift
+      runs-on:
+        description: Runner labels of both jobs, as JSON. A list, e.g. '["self-hosted", "Linux"]', or a string.
+        type: string
+        default: '["self-hosted", "Linux", "noble"]'
+      timeout-minutes:
+        description: Timeout of the drift check, in minutes.
+        type: number
+        default: 15
+      python-version:
+        description: Python for actions/setup-python, in both jobs.
+        type: string
+        default: "3.14"
+    outputs:
+      drift:
+        description: true if the plan has changes, false if not.
+        value: ${{ jobs.terraform-drift.outputs.drift }}
+
+# The drift pull request is the App's: nothing writes with the job's GITHUB_TOKEN. GitHub starts no workflow for what
+# GITHUB_TOKEN pushes or opens, so CI wouldn't plan it. A caller must grant both.
+permissions:
+  contents: read
+  id-token: write  # OIDC tokens for CI's role and for the config-drift environment's role
+
+# Both commands are infrahouse-toolkit's, at exactly this version, in a virtualenv of the workflow's own: a caller's
+# `make bootstrap` may install an older toolkit, without `ih-plan has-changes`.
+env:
+  INFRAHOUSE_TOOLKIT_VERSION: "2.74.0"
+
+jobs:
+  terraform-drift:
+    name: Terraform Drift Detection
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    environment: ${{ inputs.ci-environment }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+    outputs:
+      drift: ${{ steps.drift.outputs.drift }}
+
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Configure AWS Credentials
+        if: inputs.role-arn != ''
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708  # v5.1.1
+        with:
+          role-to-assume: ${{ inputs.role-arn }}
+          role-session-name: ${{ inputs.role-session-name }}
+          aws-region: ${{ inputs.aws-region }}
+
+      # setup-terraform installs the latest Terraform for an empty version, so anything but one exact version fails.
+      - name: Read the Terraform version
+        id: terraform-version
+        run: |
+          version="$(cat .terraform-version)"
+          if [[ ! "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "::error::.terraform-version in $PWD must hold one exact Terraform version, such as 1.16.4"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # Without the wrapper, which would keep what terraform prints, the plan included, as step outputs.
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd  # v3.1.2
+        with:
+          terraform_version: ${{ steps.terraform-version.outputs.version }}
+          terraform_wrapper: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      # The self-hosted runners are reused from job to job, and setup-python's interpreter is shared by every job on
+      # one: Python packages go in virtualenvs under RUNNER_TEMP, which the runner empties after every job.
+      - name: Install infrahouse-toolkit
+        run: |
+          python -m venv "$RUNNER_TEMP/terraform-drift-toolkit"
+          "$RUNNER_TEMP/terraform-drift-toolkit/bin/python" -I -m pip install --quiet --disable-pip-version-check \
+            --no-input --only-binary :all: "infrahouse-toolkit==$INFRAHOUSE_TOOLKIT_VERSION"
+          "$RUNNER_TEMP/terraform-drift-toolkit/bin/ih-plan" --version
+
+      - name: Create the job's virtualenv
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      - name: Setup Python Environment
+        run: make bootstrap
+
+      # The caller's plan, as its CI makes it: `make plan` runs terraform init itself and saves the plan as tf.plan.
+      # TF_INPUT=false: a variable without a value fails the plan at once, instead of waiting until the timeout.
+      - name: Terraform Plan
+        env:
+          TF_INPUT: "false"
+        run: |
+          # The runners are reused: never read a tf.plan that an earlier job left as this run's.
+          rm -f tf.plan
+          make plan
+
+      # Assigned first, so that a failing ih-plan fails the step instead of writing drift=.
+      - name: Check for drift
+        id: drift
+        run: |
+          drift="$("$RUNNER_TEMP/terraform-drift-toolkit/bin/ih-plan" has-changes tf.plan)"
+          echo "drift=$drift" | tee -a "$GITHUB_OUTPUT"
+
+  # The drift is recorded as an empty commit on the environment's branch, config-drift/<env>, and proposed as a pull
+  # request, so that merging it applies the configuration again; with the pull request open, the commit goes on its
+  # branch, so that CI plans again. ih-github config-drift-pr does both as the GitHub App infrahouse-config-drift.
+  #
+  # Only this job names the caller's environment config-drift, which allows main only. Its OIDC subject,
+  # repo:infrahouse/<caller>:environment:config-drift, is the one CONFIG_DRIFT_ROLE_ARN trusts, and that role may only
+  # sign with the App's key in KMS. The toolkit mints a token for the caller's repository only, and keeps it in the
+  # process. The job checks nothing out and runs none of the caller's code.
+  config-drift-pr:
+    name: Open or update the drift pull request
+    needs: terraform-drift
+    # A run of another branch only checks: the environment would refuse it anyway.
+    if: github.ref == 'refs/heads/main' && needs.terraform-drift.outputs.drift == 'true'
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    environment: config-drift
+    timeout-minutes: 10
+    env:
+      # Not a secret: the App infrahouse-config-drift. github-control sets the role's ARN and the ARN of the KMS key's
+      # alias on each repository's config-drift environment.
+      CONFIG_DRIFT_APP_ID: "6078277"
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      - name: Check the config-drift variables
+        env:
+          CONFIG_DRIFT_ROLE_ARN: ${{ vars.CONFIG_DRIFT_ROLE_ARN }}
+          CONFIG_DRIFT_KMS_ALIAS_ARN: ${{ vars.CONFIG_DRIFT_KMS_ALIAS_ARN }}
+        run: |
+          if [ -z "$CONFIG_DRIFT_ROLE_ARN" ] || [ -z "$CONFIG_DRIFT_KMS_ALIAS_ARN" ]; then
+            echo "::error::The config-drift environment of $GITHUB_REPOSITORY has no CONFIG_DRIFT_ROLE_ARN or" \
+              "CONFIG_DRIFT_KMS_ALIAS_ARN. github-control sets both: check that it applied."
+            exit 1
+          fi
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      # The self-hosted runners are reused from job to job, and setup-python's interpreter is shared by every job on
+      # one: Python packages go in virtualenvs under RUNNER_TEMP, which the runner empties after every job.
+      - name: Install infrahouse-toolkit
+        run: |
+          python -m venv "$RUNNER_TEMP/terraform-drift-toolkit"
+          "$RUNNER_TEMP/terraform-drift-toolkit/bin/python" -I -m pip install --quiet --disable-pip-version-check \
+            --no-input --only-binary :all: "infrahouse-toolkit==$INFRAHOUSE_TOOLKIT_VERSION"
+          "$RUNNER_TEMP/terraform-drift-toolkit/bin/ih-plan" --version
+
+      - name: Assume the role that may sign as the App
+        id: aws
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708  # v5.1.1
+        with:
+          role-to-assume: ${{ vars.CONFIG_DRIFT_ROLE_ARN }}
+          role-session-name: config-drift-${{ inputs.env }}
+          aws-region: ${{ inputs.aws-region }}
+
+      - name: Explain a refused role
+        if: failure() && steps.aws.outcome == 'failure'
+        env:
+          CONFIG_DRIFT_ROLE_ARN: ${{ vars.CONFIG_DRIFT_ROLE_ARN }}
+        run: |
+          echo "::error::Couldn't assume $CONFIG_DRIFT_ROLE_ARN. It must exist and trust this repository's" \
+            "config-drift environment, which allows main only."
+
+      # The App's ID comes from the job's env, the repository, the planned commit and the run from GitHub's
+      # variables. It prints what it did, with the pull request's URL.
+      - name: Open or update the drift pull request
+        env:
+          CONFIG_DRIFT_KMS_ALIAS_ARN: ${{ vars.CONFIG_DRIFT_KMS_ALIAS_ARN }}
+          DRIFT_ENV: ${{ inputs.env }}
+        run: |
+          "$RUNNER_TEMP/terraform-drift-toolkit/bin/ih-github" config-drift-pr \
+            --branch "config-drift/$DRIFT_ENV" --environment "$DRIFT_ENV" | tee -a "$GITHUB_STEP_SUMMARY"

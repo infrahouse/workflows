@@ -30,10 +30,13 @@ The design is "Design: pinning GitHub Actions in one place (SEC-46 slice 6)", at
 | --- | --- |
 | [`terraform-module-ci.yml`](#terraform-module-ciyml) | a module's `terraform-CI.yml` |
 | [`terraform-module-cd.yml`](#terraform-module-cdyml) | a module's `terraform-CD.yml` |
+| [`terraform-drift.yml`](#terraform-driftyml) | the service repositories' `terraform-drift.yml` |
 | [`vulnerability-scanner-public.yml`](#vulnerability-scanner-publicyml) | `vuln-scanner-pr-public.yml` |
 | [`vulnerability-scanner-private.yml`](#vulnerability-scanner-privateyml) | `vuln-scanner-pr-private.yml` |
 
-The two scanners replace the templates of the same names in github-control's `modules/plain-repo/files/`.
+The two scanners replace the templates of the same names in github-control's `modules/plain-repo/files/`. The drift
+workflow replaces github-control's `modules/service-repo/templates/terraform-drift.yml`, and is the one drift workflow
+of the `terraform_aws` repositories, which have none today (IH-217).
 
 Only module CI reads secrets: an explicit list of optional ones, each given to the steps that need it by name. A caller
 passes them with `secrets: inherit`. A caller must grant at least the permissions a workflow lists; the workflow can't
@@ -233,6 +236,176 @@ jobs:
       role-arn: "arn:aws:iam::493370826424:role/ih-tf-terraform-aws-s3-bucket-github"
 ```
 
+### `terraform-drift.yml`
+
+Checks a Terraform root configuration for drift, and turns drift into a pull request that CI plans (IH-211, IH-216).
+Every Terraform root repository calls it on a schedule: the service repositories, one root configuration per
+environment, and the `terraform_aws` repositories, one at the repository's root. The inputs carry every difference
+between them; nothing in the workflow is specific to a caller.
+
+- **`Terraform Drift Detection`** (job `terraform-drift`) plans as the caller's CI does: checkout, CI's role through
+  OIDC in CI's environment, Terraform from `.terraform-version` (without setup-terraform's wrapper), Python in a
+  virtualenv of the job's, `make bootstrap`, `make plan`. Then `ih-plan has-changes tf.plan` sets `drift`, `true` or
+  `false`, the job's output and the workflow's. It writes nothing.
+- **`Open or update the drift pull request`** (job `config-drift-pr`) runs only on `main` (`github.ref` is
+  `refs/heads/main`) and only when `drift` is `true`, in the caller's environment `config-drift`. It assumes the
+  environment's `CONFIG_DRIFT_ROLE_ARN` and runs
+  `ih-github config-drift-pr --branch config-drift/<env> --environment <env>`, which opens the pull request from
+  `config-drift/<env>` into `main` with the label `config-drift`, or pushes a new empty commit to the open one, as
+  the GitHub App `infrahouse-config-drift`: GitHub starts CI for what an App pushes or opens, not for the job's
+  `GITHUB_TOKEN`. The toolkit mints the App's token for the caller's repository only and keeps it in the process; no
+  step handles a token. The job checks nothing out and runs none of the caller's code.
+
+Only `config-drift-pr` names the environment `config-drift`. A run of another branch, through `workflow_dispatch`,
+only checks: the environment, which allows `main` only, would refuse it anyway.
+
+Both commands come from infrahouse-toolkit **2.74.0**, installed in a virtualenv of the workflow's own,
+`$RUNNER_TEMP/terraform-drift-toolkit`, and run by that path: whatever the caller's `make bootstrap` installs, an
+older toolkit without `ih-plan has-changes` included. A newer toolkit is a patch release here.
+
+**Permissions:** `contents: read`, `id-token: write`.
+
+**Secrets:** none. The caller needs no `secrets: inherit`.
+
+**Output:** `drift`, `true` if the plan has changes, `false` if not.
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `env` | required | The environment's name: the drift branch `config-drift/<env>`, the commit's and the PR's texts. |
+| `ci-environment` | required | The drift check's environment, CI's: the one CI's role trusts. `""` runs without one. |
+| `role-arn` | required | CI's role, which plans. `""` skips the AWS step. |
+| `working-directory` | `.` | The root configuration: `.terraform-version`, `make bootstrap`, `make plan`. |
+| `aws-region` | `us-west-1` | Region of both roles' sessions. The App's key is in its alias ARN's region. |
+| `role-session-name` | `terraform-drift` | Session name of CI's role, as CloudTrail records it. |
+| `runs-on` | `'["self-hosted", "Linux", "noble"]'` | Runner labels of both jobs, as JSON. |
+| `timeout-minutes` | `15` | The drift check's timeout; `config-drift-pr`'s is 10 minutes. |
+| `python-version` | `"3.14"` | Python for `actions/setup-python`, in both jobs. |
+
+#### What a calling repository must have
+
+1. **`make bootstrap` and `make plan`** in `working-directory`. `make bootstrap` installs the repository's Python
+   packages into the job's virtualenv (`VIRTUAL_ENV`, first on the `PATH`). `make plan` runs `terraform init` itself
+   and saves the plan as `tf.plan` in that directory, as the service repositories' and the `terraform_aws`
+   repositories' makefiles do; it runs with `TF_INPUT=false`. A repository whose CI runs other targets, such as
+   `make bootstrap-ci`, is brought into line, not special-cased (IH-217).
+2. **`.terraform-version`** in `working-directory`, with one exact version, such as `1.17.3`. A link is fine, as in
+   the service repositories' environments.
+3. **CI's role** (`role-arn`), trusting the drift check's OIDC subject, which is CI's own:
+   `repo:infrahouse/<repository>:environment:<ci-environment>`, for a scheduled run of `main` too.
+4. **The environment `config-drift`**, which allows `main` only, with the variables `CONFIG_DRIFT_ROLE_ARN`, the role
+   `ih-tf-config-drift-<repository>` that trusts only this environment and may only sign with the App's key, and
+   `CONFIG_DRIFT_KMS_ALIAS_ARN`, the alias of that key. github-control creates the environment and sets both;
+   aws-control-493370826424 creates the role. Without the environment, GitHub would create it, unprotected, the
+   first time `config-drift-pr` runs.
+5. **The label `config-drift`**, which github-control creates: `ih-github config-drift-pr` opens no pull request
+   without it.
+6. **The App `infrahouse-config-drift`** installed: it is on every repository of the organization.
+7. **A caller workflow** that runs on `schedule` (and `workflow_dispatch`), grants `contents: read` and
+   `id-token: write`, and sets `concurrency`. Concurrency stays in the caller, so that it can share a group with the
+   repository's CI and CD: a drift plan holds the state lock.
+
+#### Variables and the OIDC subject in a called workflow
+
+What GitHub's documentation says, and what it means here:
+
+- **Variables are the caller's.** "For reusable workflows, the variables from the caller workflow's repository are
+  used" ([variables](https://docs.github.com/en/actions/reference/workflows-and-actions/variables)). Environment
+  variables "are only available to workflow jobs that use the environment"
+  ([environments](https://docs.github.com/en/actions/how-tos/deploy/configure-and-manage-deployments/manage-environments)),
+  and "the job that calls the reusable workflow can't use the `environment` keyword"
+  ([reusing workflows](https://docs.github.com/en/actions/how-tos/reuse-automations/reuse-workflows)), so
+  `config-drift-pr` names `config-drift` itself and reads its `vars.CONFIG_DRIFT_ROLE_ARN` and
+  `vars.CONFIG_DRIFT_KMS_ALIAS_ARN`. The caller's workflow-level `env` is "not propagated to the called workflow"
+  ([reusing workflow configurations](https://docs.github.com/en/actions/reference/workflows-and-actions/reusing-workflow-configurations)):
+  everything else comes through the inputs, and a caller's `with:` may read its repository's `vars`.
+- **The `github` context is the caller's.** "When a reusable workflow is triggered by a caller workflow, the `github`
+  context is always associated with the caller workflow" (reusing workflow configurations): `github.ref` in
+  `config-drift-pr`'s condition, and `GITHUB_REPOSITORY` and `GITHUB_SHA` in `ih-github config-drift-pr`, are the
+  caller's run's.
+- **The OIDC subject is the caller's.** A called workflow's token "will include the standard claims that contain
+  information about the calling workflow, and will also include a custom claim called `job_workflow_ref`"
+  ([OIDC with reusable workflows](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows)),
+  and "the subject claim includes the environment name when the job references an environment"
+  ([OIDC reference](https://docs.github.com/en/actions/reference/security/oidc)). So `config-drift-pr` presents
+  `repo:infrahouse/<caller>:environment:config-drift`, the subject `ih-tf-config-drift-<caller>` trusts, and the drift
+  check presents `repo:infrahouse/<caller>:environment:<ci-environment>`, as CI's job does. `job_workflow_ref` names
+  this workflow; no role checks it.
+- **The immutable subject**, `repo:OWNER@OWNER-ID/REPO@REPO-ID:...` (OIDC reference), is the default for repositories
+  created after July 15, 2026, and an opt-in for the organization or a repository (`use_immutable_subject`). Its IDs
+  are those of the repository in the standard claims, the caller's. `ih-tf-config-drift-<repository>` trusts both
+  formats, with both IDs pinned.
+- **Permissions:** "The `GITHUB_TOKEN` permissions passed from the caller workflow can be only downgraded (not
+  elevated) by the called workflow" (reusing workflow configurations).
+- **An environment that doesn't exist is created:** "Running a workflow that references an environment that does not
+  exist will create an environment with the referenced name" (environments). Hence item 4 above, and the self-test
+  that never reaches `config-drift-pr` (see [Self-tests](#self-tests)).
+
+#### Callers
+
+A service repository's drift workflow, one call per environment. `ROLE_GITHUB` and `AWS_DEFAULT_REGION` are
+repository variables that github-control sets, JSON maps by environment, so the caller's `with:` can read them:
+
+```yaml
+---
+name: "[Meta] Terraform Drift Detection"
+
+on:  # yamllint disable-line rule:truthy
+  workflow_dispatch:
+  schedule:
+    - cron: "19 10 * * *"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  config-drift-check:
+    strategy:
+      matrix:
+        env: ["production", "staging"]
+    concurrency:
+      group: terraform-drift-${{ matrix.env }}
+      cancel-in-progress: false
+    uses: infrahouse/workflows/.github/workflows/terraform-drift.yml@v1
+    with:
+      env: ${{ matrix.env }}
+      ci-environment: continuous-integration-${{ matrix.env }}
+      role-arn: ${{ fromJSON(vars.ROLE_GITHUB)[matrix.env] }}
+      aws-region: ${{ fromJSON(vars.AWS_DEFAULT_REGION)[matrix.env] }}
+      role-session-name: github-actions-${{ matrix.env }}
+      working-directory: environments/${{ matrix.env }}
+```
+
+Its `notify_on_failure` job stays in the caller. A `terraform_aws` repository's, one root configuration at the
+repository's root, planned by CI's role in the repository's account:
+
+```yaml
+---
+name: "Terraform Drift Detection"
+
+on:  # yamllint disable-line rule:truthy
+  workflow_dispatch:
+  schedule:
+    - cron: "41 11 * * *"
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  drift:
+    concurrency:
+      group: terraform-drift
+      cancel-in-progress: false
+    uses: infrahouse/workflows/.github/workflows/terraform-drift.yml@v1
+    with:
+      env: production
+      ci-environment: continuous-integration
+      role-arn: "arn:aws:iam::<account>:role/ih-tf-<repository>-github"
+```
+
+The checks are `<caller job> / Terraform Drift Detection` and `<caller job> / Open or update the drift pull request`.
+
 ### `vulnerability-scanner-public.yml`
 
 OSV-Scanner on `ubuntu-latest`, for public repositories. It is the job of Google's reusable workflow
@@ -319,6 +492,10 @@ tests the commit under review. It uses no AWS role and no secrets.
 | `module-ci / Terraform Test` | Module CI on the fixture in `tests/fixtures/terraform-module`, `role-arn: ""`. |
 | `module-ci-google / Terraform Test` | Module CI with workload identity inputs, through a provider no pool has. |
 | `module-cd / Publish Module` | Module CD on the fixture: no role, no environment, a stand-in `ih-registry`. |
+| `drift-without-changes / Terraform Drift Detection` | The drift workflow on a configuration in sync with its state. |
+| `drift-without-changes-output` | Checks that its `drift` is `false`. |
+| `drift-with-changes / Terraform Drift Detection` | The drift workflow on a drifted state; on pull requests only. |
+| `drift-with-changes-output` | Checks that its `drift` is `true`. |
 | `scanner-public / osv-scan` | The public scanner with today's arguments. |
 | `scanner-public-scan / osv-scan` | The public scanner with `-r ./`: it scans this repository's `requirements.txt`. |
 | `scanner-private / osv-scan` | The private scanner on the self-hosted runners. |
@@ -344,6 +521,21 @@ provider) is tested when terraform-aws-openvpn calls the workflow.
 The CD self-test runs the workflow's real `ih-registry upload` step. The fixture's `make bootstrap` puts its `bin/`
 first on the job's `PATH`, so the step runs `tests/fixtures/terraform-module/bin/ih-registry`, a stand-in that
 publishes nothing and fails unless it is called with exactly `upload`.
+
+The drift self-tests run against [`tests/fixtures/terraform-root`](tests/fixtures/terraform-root), which plans without
+AWS: one configuration, a `terraform_data` resource (Terraform's own, no provider to download), linked from two
+environments laid out as a service repository's, `environments/in-sync` and `environments/drifted`. They differ only in
+their committed `terraform.tfstate`, which `terraform plan` reads and never writes: `in-sync`'s matches the
+configuration, `drifted`'s input was changed by hand. Neither job has a role or a CI environment. The fixture's
+`make bootstrap` checks that it runs in the job's virtualenv and puts a decoy `ih-plan`, which fails, first on the
+`PATH`, as a caller's bootstrap may install an older toolkit: the drift check passes only with its own.
+
+Neither self-test may reach `config-drift-pr`: it would create a `config-drift` environment here, unprotected. On a
+pull request, whose ref isn't `main`, `config-drift-pr` is skipped by its own condition. On `main`, only `in-sync` runs,
+and `drift` is `false`; `drift-with-changes` has `if: github.ref != 'refs/heads/main'`.
+[`tests/test_terraform_drift.py`](tests/test_terraform_drift.py), in `workflow-lint`, checks both, and runs the
+workflow's step scripts with fakes of the commands they call: the Terraform version, the toolkit's virtualenv at 2.74.0,
+`ih-plan has-changes`, `ih-github config-drift-pr`, the missing variables, and failures.
 
 The pin check, [`scripts/check_action_pins.py`](scripts/check_action_pins.py), runs over `.github/` and fails on any
 `uses:` that isn't local (`./...`, without `..`) or a full commit SHA with a `# vX.Y.Z` comment. It skips

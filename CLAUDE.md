@@ -52,7 +52,10 @@ make clean              # Remove caches and the fixture's files
   checks each step's variables in a job; `tests/test_google_credentials.py` checks the Google credential file.
 - `tests/fixtures/terraform-root/`: the root configuration the drift self-tests plan, without AWS. Its environments
   `in-sync` and `drifted` share it and differ only in their committed state; `fetches-main`, in sync, fetches `main`
-  from origin in its `make plan`, and checks that git has the checkout's token.
+  from origin in its `make plan`, and checks that git has the checkout's token; `version-at-root`, in sync, has no
+  `.terraform-version`, so the drift check reads the repository root's.
+- `.terraform-version`: the drift fixture's Terraform version, at the repository root for `version-at-root`; the
+  fixture's `.terraform-version` links to it.
 
 ## The pinning rule
 

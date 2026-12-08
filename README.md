@@ -219,7 +219,8 @@ environment, and the `terraform_aws` repositories, one at the repository's root.
 between them; nothing in the workflow is specific to a caller.
 
 - **`Terraform Drift Detection`** (job `terraform-drift`) plans as the caller's CI does: checkout, CI's role through
-  OIDC in CI's environment, Terraform from `.terraform-version` (without setup-terraform's wrapper), Python in a
+  OIDC in CI's environment, Terraform from `.terraform-version` in `working-directory`, or without one there the
+  repository root's, as the service repositories' CI reads it (without setup-terraform's wrapper), Python in a
   virtualenv of the job's, `make bootstrap`, `make plan`. Then `ih-plan has-changes tf.plan` sets `drift`, `true` or
   `false`, the job's output and the workflow's. It writes nothing. The checkout keeps the job's `GITHUB_TOKEN` for
   git, as the callers' CI checkouts do, so that `make plan` can fetch from origin: LoopProof production's runs
@@ -252,7 +253,7 @@ older toolkit without `ih-plan has-changes` included. A newer toolkit is a patch
 | `env` | required | The environment's name: the drift branch `config-drift/<env>`, the commit's and the PR's texts. |
 | `ci-environment` | required | The drift check's environment, CI's: the one CI's role trusts. `""` runs without one. |
 | `role-arn` | required | CI's role, which plans. `""` skips the AWS step. |
-| `working-directory` | `.` | The root configuration: `.terraform-version`, `make bootstrap`, `make plan`. |
+| `working-directory` | `.` | The root configuration: `make bootstrap`, `make plan`, `.terraform-version`. |
 | `aws-region` | `us-west-1` | Region of both roles' sessions. The App's key is in its alias ARN's region. |
 | `role-session-name` | `terraform-drift` | Session name of CI's role, as CloudTrail records it. |
 | `runs-on` | `'["self-hosted", "Linux", "noble"]'` | Runner labels of both jobs, as JSON. |
@@ -266,8 +267,10 @@ older toolkit without `ih-plan has-changes` included. A newer toolkit is a patch
    and saves the plan as `tf.plan` in that directory, as the service repositories' and the `terraform_aws`
    repositories' makefiles do; it runs with `TF_INPUT=false`. A repository whose CI runs other targets, such as
    `make bootstrap-ci`, is brought into line, not special-cased (IH-217).
-2. **`.terraform-version`** in `working-directory`, with one exact version, such as `1.17.3`. A link is fine, as in
-   the service repositories' environments.
+2. **`.terraform-version`**, with one exact version, such as `1.17.3`: in `working-directory` (a link is fine, as in
+   LoopProof's environments), or, without one there, at the repository root, where the service repositories' CI
+   reads it (aws-service-infrahouse-app's). A link in `working-directory` that leads nowhere fails rather than falls
+   back to the root's. The error names both paths.
 3. **CI's role** (`role-arn`), trusting the drift check's OIDC subject, which is CI's own:
    `repo:infrahouse/<repository>:environment:<ci-environment>`, for a scheduled run of `main` too.
 4. **The environment `config-drift`**, which allows `main` only, with the variables `CONFIG_DRIFT_ROLE_ARN`, the role
@@ -481,6 +484,7 @@ tests the commit under review. It uses no AWS role and no secrets.
 | `drift-with-changes / Terraform Drift Detection` | The drift workflow on a drifted state; on pull requests only. |
 | `drift-with-changes-output` | Checks that its `drift` is `true`. |
 | `drift-fetches-main / Terraform Drift Detection` | The drift workflow where `make plan` fetches `main` from origin. |
+| `drift-version-at-root / Terraform Drift Detection` | The drift workflow with the root's `.terraform-version` only. |
 | `scanner-public / osv-scan` | The public scanner with today's arguments. |
 | `scanner-public-scan / osv-scan` | The public scanner with `-r ./`: it scans this repository's `requirements.txt`. |
 | `scanner-private / osv-scan` | The private scanner on the self-hosted runners. |
@@ -527,6 +531,11 @@ A third environment, `fetches-main`, is in sync as `in-sync` is, and its `make p
 as LoopProof production's does. A private repository's fetch needs the token the checkout keeps for git; this one is
 public and would fetch without it, so the target first checks that git has the token (the `http.<url>.extraheader`
 that actions/checkout configures), without printing it. `drift-fetches-main` runs it on pull requests and on `main`.
+
+A fourth, `version-at-root`, is in sync too, and has no `.terraform-version`, as aws-service-infrahouse-app's
+environments: `drift-version-at-root` reads the repository root's. This repository's root
+[`.terraform-version`](.terraform-version) is there for it, and is the fixture's one version: the fixture's
+`.terraform-version` links to it, and the other environments link to the fixture's.
 
 No drift self-test may reach `config-drift-pr`: it would create a `config-drift` environment here, unprotected. On a
 pull request, whose ref isn't `main`, `config-drift-pr` is skipped by its own condition. On `main`, only the

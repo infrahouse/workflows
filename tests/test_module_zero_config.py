@@ -123,6 +123,11 @@ class ModuleWorkflow:
         return self._workflow[True]["workflow_call"]["inputs"]
 
     @property
+    def input_specs(self) -> Dict[str, tuple]:
+        """Each input's type and default."""
+        return {name: (spec["type"], spec.get("default")) for name, spec in self.inputs.items()}
+
+    @property
     def job(self) -> dict:
         """The workflow's one job."""
         (job,) = self._workflow["jobs"].values()
@@ -147,6 +152,39 @@ class ModuleWorkflow:
         if len(matches) != 1:
             raise KeyError(name)
         return matches[0]
+
+
+class SelfTest:
+    """self-test.yml, parsed."""
+
+    MODULE_WORKFLOW = re.compile(r"\./\.github/workflows/terraform-module-c[id]\.yml")
+
+    def __init__(self, path: Path = SELF_TEST):
+        self._workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+
+    # --- Public properties ---
+
+    @property
+    def module_jobs(self) -> Dict[str, dict]:
+        """The self-test jobs that call module CI or CD, by ID."""
+        return {name: job for name, job in self._workflow["jobs"].items() if self._calls_a_module_workflow(job)}
+
+    # --- Public methods ---
+
+    def job(self, name: str) -> dict:
+        """
+        A self-test job that calls module CI or CD.
+
+        :param name: The job's ID.
+        :return: The job's mapping.
+        :raises KeyError: If no such job calls module CI or CD.
+        """
+        return self.module_jobs[name]
+
+    # --- Private methods ---
+
+    def _calls_a_module_workflow(self, job: dict) -> bool:
+        return self.MODULE_WORKFLOW.fullmatch(job.get("uses", "")) is not None
 
 
 class RoleStep:
@@ -217,14 +255,9 @@ def fixture_workflow(request: pytest.FixtureRequest) -> ModuleWorkflow:
 
 
 @pytest.fixture(name="self_test")
-def fixture_self_test() -> dict:
-    """self-test.yml, parsed."""
-    return yaml.safe_load(SELF_TEST.read_text(encoding="utf-8"))
-
-
-def input_specs(workflow: ModuleWorkflow) -> Dict[str, tuple]:
-    """Each input's type and default."""
-    return {name: (spec["type"], spec.get("default")) for name, spec in workflow.inputs.items()}
+def fixture_self_test() -> SelfTest:
+    """self-test.yml."""
+    return SelfTest()
 
 
 # --- The defaults: a caller with no inputs runs the decided configuration ---
@@ -232,12 +265,12 @@ def input_specs(workflow: ModuleWorkflow) -> Dict[str, tuple]:
 
 def test_module_ci_defaults(ci: ModuleWorkflow):
     """Module CI's inputs and their defaults are the decided configuration."""
-    assert input_specs(ci) == EXPECTED_CI_INPUTS
+    assert ci.input_specs == EXPECTED_CI_INPUTS
 
 
 def test_module_cd_defaults(cd: ModuleWorkflow):
     """Module CD's inputs and their defaults are the decided configuration; its Python is module CI's."""
-    assert input_specs(cd) == EXPECTED_CD_INPUTS
+    assert cd.input_specs == EXPECTED_CD_INPUTS
 
 
 def test_no_input_is_required(workflow: ModuleWorkflow):
@@ -367,39 +400,29 @@ def test_aws_credentials_false_with_a_role_fails(workflow: ModuleWorkflow, tmp_p
 # --- The self-tests ---
 
 
-def module_self_tests(self_test: dict) -> Dict[str, dict]:
-    """The self-test jobs that call module CI or CD."""
-    return {
-        name: job
-        for name, job in self_test["jobs"].items()
-        if re.fullmatch(r"\./\.github/workflows/terraform-module-c[id]\.yml", job.get("uses", ""))
-    }
-
-
-def test_defaults_self_tests_pass_no_other_input(self_test: dict):
+def test_defaults_self_tests_pass_no_other_input(self_test: SelfTest):
     """The no-input self-tests pass only what a self-test can't do without: AWS off, the fixture, no environment."""
-    jobs = module_self_tests(self_test)
-    assert jobs["module-ci-defaults"]["uses"] == "./.github/workflows/terraform-module-ci.yml"
-    assert jobs["module-ci-defaults"]["with"] == {"aws-credentials": False, "working-directory": FIXTURE}
-    assert jobs["module-cd-defaults"]["uses"] == "./.github/workflows/terraform-module-cd.yml"
-    assert jobs["module-cd-defaults"]["with"] == {
+    ci_job, cd_job = self_test.job("module-ci-defaults"), self_test.job("module-cd-defaults")
+    assert ci_job["uses"] == "./.github/workflows/terraform-module-ci.yml"
+    assert ci_job["with"] == {"aws-credentials": False, "working-directory": FIXTURE}
+    assert cd_job["uses"] == "./.github/workflows/terraform-module-cd.yml"
+    assert cd_job["with"] == {
         "aws-credentials": False,
         "environment": "",
         "working-directory": FIXTURE,
     }
 
 
-def test_v1_1_self_tests_keep_the_empty_role_arn(self_test: dict):
+def test_v1_1_self_tests_keep_the_empty_role_arn(self_test: SelfTest):
     """v1.1.0's module self-tests still skip AWS with an empty role-arn, so that way keeps working."""
-    jobs = module_self_tests(self_test)
     for name in ("module-ci", "module-ci-google", "module-cd"):
-        assert jobs[name]["with"]["role-arn"] == "", name
-        assert "aws-credentials" not in jobs[name]["with"], name
+        assert self_test.job(name)["with"]["role-arn"] == "", name
+        assert "aws-credentials" not in self_test.job(name)["with"], name
 
 
-def test_no_self_test_assumes_a_role(self_test: dict):
+def test_no_self_test_assumes_a_role(self_test: SelfTest):
     """Every module self-test turns AWS off, one way or the other, and none passes secrets."""
-    jobs = module_self_tests(self_test)
+    jobs = self_test.module_jobs
     assert len(jobs) == 5
     for name, job in jobs.items():
         with_ = job["with"]

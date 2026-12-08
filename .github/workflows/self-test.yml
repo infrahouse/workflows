@@ -155,6 +155,20 @@ jobs:
       role-arn: ""
       working-directory: tests/fixtures/terraform-root/environments/fetches-main
 
+  # The drift workflow on an environment without a .terraform-version of its own, as aws-service-infrahouse-app's
+  # environments are: the drift check reads the repository root's, which this repository has for this job. The state
+  # is in sync, so this job runs on main too, where drift keeps config-drift-pr from running.
+  drift-version-at-root:
+    uses: ./.github/workflows/terraform-drift.yml
+    permissions:
+      contents: read
+      id-token: write  # the called workflow asks for it; with an empty role-arn nothing uses it
+    with:
+      env: self-test
+      ci-environment: ""
+      role-arn: ""
+      working-directory: tests/fixtures/terraform-root/environments/version-at-root
+
   # The public scanner as callers run it today, with the default scan arguments.
   scanner-public:
     uses: ./.github/workflows/vulnerability-scanner-public.yml

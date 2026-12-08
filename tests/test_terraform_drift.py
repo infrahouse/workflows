@@ -31,6 +31,7 @@ DRIFT_SELF_TESTS = {
     "drift-without-changes": "in-sync",
     "drift-with-changes": "drifted",
     "drift-fetches-main": "fetches-main",
+    "drift-version-at-root": "version-at-root",
 }
 # A service repository's environment, relative to the repository's root.
 ENVIRONMENT = Path("environments") / "production"
@@ -910,16 +911,26 @@ def test_drift_output_check(self_test: WorkflowFile, workspace: Path, drift: str
 # --- The fixture ---
 
 
-@pytest.mark.parametrize("environment, expected", [("in-sync", True), ("drifted", False), ("fetches-main", True)])
+@pytest.mark.parametrize(
+    "environment, expected", [("in-sync", True), ("drifted", False), ("fetches-main", True), ("version-at-root", True)]
+)
 def test_fixture_state(environment: str, expected: bool):
-    """
-    The environments share the configuration and its .terraform-version. drifted's state was changed by hand; the
-    others' match the configuration.
-    """
-    directory = FIXTURE / "environments" / environment
-    assert os.readlink(directory / "main.tf") == "../../main.tf"
-    assert os.readlink(directory / ".terraform-version") == "../../.terraform-version"
+    """The environments share the configuration. drifted's state was changed by hand; the others' match it."""
+    assert os.readlink(FIXTURE / "environments" / environment / "main.tf") == "../../main.tf"
     assert DriftFixture.in_sync(environment) is expected
+
+
+def test_fixture_terraform_version():
+    """
+    The repository root's .terraform-version holds the one exact version. The fixture's links to it, and every
+    environment but version-at-root links to the fixture's. version-at-root has none: the drift check reads the root's.
+    """
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+\n", (ROOT / ".terraform-version").read_text(encoding="utf-8"))
+    assert os.readlink(FIXTURE / ".terraform-version") == "../../../.terraform-version"
+    for environment in set(DRIFT_SELF_TESTS.values()) - {"version-at-root"}:
+        assert os.readlink(FIXTURE / "environments" / environment / ".terraform-version") == "../../.terraform-version"
+    version_at_root = FIXTURE / "environments" / "version-at-root" / ".terraform-version"
+    assert not version_at_root.exists() and not version_at_root.is_symlink()
 
 
 def test_fixture_plan_fetches_main_first():

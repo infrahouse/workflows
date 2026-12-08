@@ -86,8 +86,8 @@ environment, `production` for CD, Terraform `latest`.
   tests, from the job's OIDC token. terraform-aws-openvpn doesn't yet (its CI uses `google-github-actions/auth@v2`),
   and must before its CI becomes the zero-input caller.
 - A default is the configuration every module runs: change it only as a decision for all of them, with
-  `tests/test_module_zero_config.py`, and say in the pull request which release it is under `RELEASING.md`
-  (a changed default is listed as major there).
+  `tests/test_module_zero_config.py`, and say in the pull request which release it is under `RELEASING.md`: major,
+  unless no caller relies on the default (every caller passes the input), and the pull request names the callers.
 
 ## Test secrets are an explicit list
 

@@ -47,48 +47,11 @@ A job in a called workflow reports its check as `<caller job> / <called job>`, f
 
 ### `terraform-module-ci.yml`
 
-Lints and tests a Terraform module: checkout, AWS credentials from an OIDC role, Terraform, Python, then
-`make bootstrap`, `make lint` and `make test`, the last with Google Cloud credentials when the caller asks for
-[workload identity](#google-cloud-workload-identity). The job is named `Terraform Test`.
+Lints and tests a Terraform module: checkout, the module's tester role through OIDC, Terraform, Python, then
+`make bootstrap`, `make lint` and `make test`. The job is named `Terraform Test`.
 
-**Permissions:** `id-token: write`, `contents: read`.
-
-**Secrets:** an explicit list, all optional. Each is an environment variable of the steps below, by the same name
-except `GH_TOKEN`, and empty when the caller has none. The actions don't get them.
-
-| Secret | Variable | Steps | Today |
-| --- | --- | --- | --- |
-| `GH_TOKEN` | `GITHUB_TOKEN` | the three `make` steps | 32 module CIs set it today |
-| `CI_TEST_TOKEN` | `CI_TEST_TOKEN` | `make test` only | actions-runner's `make test`; kibana's CI sets it |
-| `OPENVPN_CLIENT_SECRET` | `OPENVPN_CLIENT_SECRET` | `make test` only | openvpn's tests |
-
-A caller passes them with `secrets: inherit`, which passes all of its secrets, but a step gets only the ones in this
-list. There is no pass-through: no input that names secrets, and no `toJSON(secrets)`. A new name is a reviewed minor
-release (see [CLAUDE.md](CLAUDE.md)).
-
-| Input | Default | Description |
-| --- | --- | --- |
-| `role-arn` | required | The tester role, assumed through OIDC. `""` skips the AWS step. |
-| `aws-region` | `us-west-1` | Region of the role's session. |
-| `role-duration-seconds` | `7200` | Duration of the role's session. |
-| `role-session-name` | `terraform-ci` | Session name, as CloudTrail records it. |
-| `timeout-minutes` | `120` | Job timeout. |
-| `runs-on` | `'["self-hosted", "Linux", "noble"]'` | Runner labels as JSON: a list, or a string, `'"ubuntu-latest"'`. |
-| `environment` | `""` | Deployment environment of the job. `""` runs it without one. |
-| `python-version` | `"3.13"` | Python for `actions/setup-python`. `""` skips the step. |
-| `terraform-version` | `latest` | Terraform for `hashicorp/setup-terraform`. |
-| `lint-target` | `lint` | Make target(s) of the code style check, separated by spaces. |
-| `test-target` | `test` | Make target(s) of the tests, separated by spaces. |
-| `working-directory` | `.` | Where the make targets run, relative to the repository root. |
-| `gcp-workload-identity-provider` | `""` | Google workload identity provider's resource name. `""` skips Google. |
-| `gcp-service-account` | `""` | Service account the tests impersonate. Required with the provider. |
-| `gcp-project` | `""` | Google Cloud project ID, the tests' `GOOGLE_PROJECT`. Required with the provider. |
-
-A caller that names its role session differently writes the name in `with:`, expressions included, for example
-`role-session-name: ${{ github.event.repository.name }}-${{ github.run_id }}`. A caller's `env` context isn't available
-in `with:`, so a name kept in `env.SESSION_NAME` today is written out inline.
-
-This is terraform-aws-state-bucket's CI, whose other values are all the defaults:
+**Every module repository calls it the same way, with no inputs.** This is the whole caller,
+`.github/workflows/terraform-CI.yml`, the same file in every module repository:
 
 ```yaml
 ---
@@ -108,48 +71,70 @@ concurrency:
 jobs:
   terraform:
     uses: infrahouse/workflows/.github/workflows/terraform-module-ci.yml@v1
-    with:
-      role-arn: "arn:aws:iam::303467602807:role/state-bucket-tester"
     secrets: inherit
 ```
 
-A module whose tests read a test secret passes `secrets: inherit`, as every caller does. terraform-aws-actions-runner's
-CI, whose `make test` passes `$(CI_TEST_TOKEN)` to pytest, becomes:
+The role comes from the repository's name, and everything else is a default: Python 3.13, Terraform `latest`, the
+`["self-hosted", "Linux", "noble"]` runners, 120 minutes, a 7200-second role session in `us-west-1`, no deployment
+environment, and `make lint` and `make test` at the repository's root. A module that needs something else, such as a
+longer test, another Python, a Terraform version matrix, another region or Google credentials, is changed to fit, in
+the module; it isn't configured in its caller or here (see [CLAUDE.md](CLAUDE.md)).
 
-```yaml
-jobs:
-  terraform:
-    uses: infrahouse/workflows/.github/workflows/terraform-module-ci.yml@v1
-    with:
-      role-arn: "arn:aws:iam::303467602807:role/actions-runner-tester"
-      role-duration-seconds: 28800
-      role-session-name: >-
-        ${{ github.repository_owner }}-${{ github.event.repository.name }}-${{ github.workflow }}-${{ github.run_id }}
-      timeout-minutes: 240
-    secrets: inherit
-```
+**Role:** `role-arn`'s default, `derived`, is the repository's tester role. `terraform-aws-<module>` assumes
+`arn:aws:iam::303467602807:role/<module>-tester`, which aws-control-303467602807 creates for every module
+(`tester_roles`) and which trusts the repository's OIDC subjects. The `Choose the AWS role` step fills it in from
+`github.repository`, the caller's. A repository whose name isn't `terraform-aws-<module>` (lowercase letters, digits
+and single hyphens) fails there, instead of guessing a role.
 
-A module with a Terraform version matrix keeps the matrix in the caller:
+- `role-arn` set to an ARN assumes that role instead, as v1.0's callers do.
+- `aws-credentials: false` turns AWS off: no role, no derivation, no AWS credentials step. The self-tests use it.
+- An empty `role-arn` turns AWS off too, as it did on v1.0 and v1.1. It stays in v1 for compatibility; new callers
+  write `aws-credentials: false`. Both at once, `aws-credentials: false` with an ARN, fail.
 
-```yaml
-jobs:
-  terraform:
-    strategy:
-      fail-fast: false
-      matrix:
-        terraform: ["1.5.7", "latest"]
-    uses: infrahouse/workflows/.github/workflows/terraform-module-ci.yml@v1
-    with:
-      role-arn: "arn:aws:iam::303467602807:role/pypiserver-tester"
-      aws-region: us-west-2
-      terraform-version: ${{ matrix.terraform }}
-    secrets: inherit
-```
+**Permissions:** `id-token: write`, `contents: read`.
 
-#### Google Cloud workload identity
+**Secrets:** an explicit list, all optional. Each is an environment variable of the steps below, by the same name
+except `GH_TOKEN`, and empty when the caller has none. The actions don't get them.
+
+| Secret | Variable | Steps | Today |
+| --- | --- | --- | --- |
+| `GH_TOKEN` | `GITHUB_TOKEN` | the three `make` steps | 32 module CIs set it today |
+| `CI_TEST_TOKEN` | `CI_TEST_TOKEN` | `make test` only | actions-runner's `make test`; kibana's CI sets it |
+| `OPENVPN_CLIENT_SECRET` | `OPENVPN_CLIENT_SECRET` | `make test` only | openvpn's tests |
+
+A caller passes them with `secrets: inherit`, which passes all of its secrets, but a step gets only the ones in this
+list. There is no pass-through: no input that names secrets, and no `toJSON(secrets)`. A new name is a reviewed minor
+release (see [CLAUDE.md](CLAUDE.md)).
+
+**Inputs:** a module repository's caller passes none. They stay for v1's callers and for the self-tests.
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `role-arn` | `derived` | The tester role: `derived` from the repository's name, or an ARN. `""` skips AWS. |
+| `aws-credentials` | `true` | `false` skips the role and the AWS step. |
+| `aws-region` | `us-west-1` | Region of the role's session. |
+| `role-duration-seconds` | `7200` | Duration of the role's session. |
+| `role-session-name` | `terraform-ci` | Session name, as CloudTrail records it. |
+| `timeout-minutes` | `120` | Job timeout. |
+| `runs-on` | `'["self-hosted", "Linux", "noble"]'` | Runner labels as JSON: a list, or a string, `'"ubuntu-latest"'`. |
+| `environment` | `""` | Deployment environment of the job. `""` runs it without one. |
+| `python-version` | `"3.13"` | Python for `actions/setup-python`. `""` skips the step. |
+| `terraform-version` | `latest` | Terraform for `hashicorp/setup-terraform`. |
+| `lint-target` | `lint` | Make target(s) of the code style check, separated by spaces. |
+| `test-target` | `test` | Make target(s) of the tests, separated by spaces. |
+| `working-directory` | `.` | Where the make targets run, relative to the repository root. |
+| `gcp-workload-identity-provider` | `""` | Deprecated. Google workload identity provider. `""` skips Google. |
+| `gcp-service-account` | `""` | Deprecated. Service account the tests impersonate. Required with the provider. |
+| `gcp-project` | `""` | Deprecated. Google Cloud project ID, the tests' `GOOGLE_PROJECT`. Required with the provider. |
+
+#### Google Cloud workload identity (deprecated)
+
+No caller uses the three `gcp-*` inputs: terraform-aws-openvpn's tests build their Google credentials from the job's
+OIDC token themselves, which every step of the job can request (`id-token: write`). The inputs stay in v1 for
+compatibility, and work as follows.
 
 With `gcp-workload-identity-provider` set, the test step gets Google Cloud credentials through workload identity
-federation, as terraform-aws-openvpn's tests need. No third-party action is involved:
+federation. No third-party action is involved:
 
 1. After the lint step, a step writes Google's external-account credential configuration
    ([AIP-4117](https://google.aip.dev/auth/4117)) with the fields and values `google-github-actions/auth` v2 writes:
@@ -172,49 +157,13 @@ condition sees the caller's claims: in a called workflow, `repository` and `sub`
 `google-github-actions/auth` exports (`GOOGLE_CLOUD_PROJECT`, `CLOUDSDK_*` and so on) aren't set. Without the provider
 the step is skipped and the tests get no Google variable at all; a service account or project without it fails.
 
-terraform-aws-openvpn's CI becomes, with its other values at the defaults:
-
-```yaml
-jobs:
-  terraform:
-    uses: infrahouse/workflows/.github/workflows/terraform-module-ci.yml@v1
-    with:
-      role-arn: "arn:aws:iam::303467602807:role/openvpn-tester"
-      python-version: "3.14"
-      gcp-workload-identity-provider: >-
-        projects/145076599640/locations/global/workloadIdentityPools/github/providers/github-oidc
-      gcp-service-account: "openvpn-tester@openvpn-427715.iam.gserviceaccount.com"
-      gcp-project: "openvpn-427715"
-    secrets: inherit
-```
-
-`secrets: inherit` passes `OPENVPN_CLIENT_SECRET` and `GH_TOKEN`. Its separate checkov step moves into its own
-`make lint`, in terraform-aws-openvpn.
-
 ### `terraform-module-cd.yml`
 
 Publishes a module to registry.infrahouse.com when a tag is pushed: checkout, the module's registry role, Python,
 `make bootstrap`, then `ih-registry upload`, in the `production` environment. The job is named `Publish Module`.
 
-**Permissions:** `id-token: write`, `contents: read`.
-
-**Secrets:** none. The caller needs no `secrets: inherit`.
-
-| Input | Default | Description |
-| --- | --- | --- |
-| `role-arn` | required | The registry role, `ih-tf-<repository>-github`. `""` skips the AWS step. |
-| `aws-region` | `us-west-1` | Region of the role's session. |
-| `role-session-name` | `github-actions` | Session name, as CloudTrail records it. |
-| `timeout-minutes` | `60` | Job timeout. |
-| `runs-on` | `'["self-hosted", "Linux", "noble"]'` | Runner labels as JSON. |
-| `environment` | `production` | Deployment environment. The registry role trusts `production` only. |
-| `python-version` | `"3.14"` | Python for `actions/setup-python`. `""` skips the step. |
-| `working-directory` | `.` | Where `make bootstrap` and the upload run. |
-
-`ih-registry` is infrahouse-toolkit's: the self-hosted runners have it, and a module whose requirements list
-infrahouse-toolkit installs it in `make bootstrap`.
-
-This is terraform-aws-s3-bucket's CD, whose values are all the defaults:
+**Every module repository calls it the same way, with no inputs.** This is the whole caller,
+`.github/workflows/terraform-CD.yml`:
 
 ```yaml
 ---
@@ -232,9 +181,33 @@ permissions:
 jobs:
   publish:
     uses: infrahouse/workflows/.github/workflows/terraform-module-cd.yml@v1
-    with:
-      role-arn: "arn:aws:iam::493370826424:role/ih-tf-terraform-aws-s3-bucket-github"
 ```
+
+**Role:** `role-arn`'s default, `derived`, is the repository's registry role. `terraform-aws-<module>` assumes
+`arn:aws:iam::493370826424:role/ih-tf-terraform-aws-<module>-github`, the role every module's CD assumes today, which
+trusts the `production` environment only. A repository named otherwise fails, an ARN in
+`role-arn` names another role, and `aws-credentials: false` or an empty `role-arn` turns AWS off, as in module CI.
+
+**Permissions:** `id-token: write`, `contents: read`.
+
+**Secrets:** none. The caller needs no `secrets: inherit`.
+
+**Inputs:** a module repository's caller passes none. They stay for v1's callers and for the self-tests.
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `role-arn` | `derived` | The registry role: `derived` from the repository's name, or an ARN. `""` skips AWS. |
+| `aws-credentials` | `true` | `false` skips the role and the AWS step; an upload then has no credentials. |
+| `aws-region` | `us-west-1` | Region of the role's session. |
+| `role-session-name` | `github-actions` | Session name, as CloudTrail records it. |
+| `timeout-minutes` | `60` | Job timeout. |
+| `runs-on` | `'["self-hosted", "Linux", "noble"]'` | Runner labels as JSON. |
+| `environment` | `production` | Deployment environment. The registry role trusts `production` only. |
+| `python-version` | `"3.13"` | Python for `actions/setup-python`, module CI's. `""` skips the step. |
+| `working-directory` | `.` | Where `make bootstrap` and the upload run. |
+
+`ih-registry` is infrahouse-toolkit's: the self-hosted runners have it, and a module whose requirements list
+infrahouse-toolkit installs it in `make bootstrap`.
 
 ### `terraform-drift.yml`
 
@@ -489,7 +462,9 @@ tests the commit under review. It uses no AWS role and no secrets.
 
 | Check | What it runs |
 | --- | --- |
-| `module-ci / Terraform Test` | Module CI on the fixture in `tests/fixtures/terraform-module`, `role-arn: ""`. |
+| `module-ci-defaults / Terraform Test` | Module CI as modules call it, with `aws-credentials: false`, on the fixture. |
+| `module-cd-defaults / Publish Module` | Module CD the same way, without the `production` environment. |
+| `module-ci / Terraform Test` | Module CI on the fixture in `tests/fixtures/terraform-module`, v1.0's `role-arn: ""`. |
 | `module-ci-google / Terraform Test` | Module CI with workload identity inputs, through a provider no pool has. |
 | `module-cd / Publish Module` | Module CD on the fixture: no role, no environment, a stand-in `ih-registry`. |
 | `drift-without-changes / Terraform Drift Detection` | The drift workflow on a configuration in sync with its state. |
@@ -501,12 +476,20 @@ tests the commit under review. It uses no AWS role and no secrets.
 | `scanner-private / osv-scan` | The private scanner on the self-hosted runners. |
 | `workflow-lint` | `make lint test`: yamllint, actionlint, the pin check, black, pylint, pytest. |
 
-Both module CI jobs check each step's variables: the fixture's targets run
+The module CI jobs check each step's variables: the fixture's targets run
 [`ci_env.py`](tests/fixtures/terraform-module/ci_env.py) first, which fails when a step has a variable it shouldn't
 or lacks one it should. It prints only names and whether each is unset or empty. In both, `GITHUB_TOKEN` is in the
 three `make` steps, `CI_TEST_TOKEN` and `OPENVPN_CLIENT_SECRET` in the test step only, empty, as no self-test passes a
-secret. `GOOGLE_APPLICATION_CREDENTIALS` and `GOOGLE_PROJECT` are in `module-ci-google`'s test step only. In
-`module-cd`, whose bootstrap runs the same check, the bootstrap step has none of them.
+secret. `GOOGLE_APPLICATION_CREDENTIALS` and `GOOGLE_PROJECT` are in `module-ci-google`'s test step only. In the
+module CD jobs, whose bootstrap runs the same check, the bootstrap step has none of them.
+
+No self-test can assume a module's role: this repository's name isn't `terraform-aws-<module>`, so every module job
+turns AWS off, the two `-defaults` jobs with `aws-credentials: false` and the v1.1.0 jobs with an empty `role-arn`,
+which must keep working. [`tests/test_module_zero_config.py`](tests/test_module_zero_config.py), in `workflow-lint`,
+runs the `Choose the AWS role` step's script from both workflows, without AWS: the roles derived from several
+repository names, the error for names that aren't `terraform-aws-<module>`, an ARN in `role-arn`, an empty one, and
+`aws-credentials: false`. It also checks both workflows' inputs and defaults against the configuration every module
+runs, and the self-tests' inputs.
 
 `module-ci-google` calls Google nothing: no workload identity pool trusts this repository. Its `test-google` target
 runs [`test_google_credentials.py`](tests/fixtures/terraform-module/tests/test_google_credentials.py) on the credential
@@ -560,4 +543,6 @@ make test-fixture
 - A test secret for module CI is a new optional entry under `on.workflow_call.secrets` in `terraform-module-ci.yml`,
   mapped by name into the test step's `env` only, with `tests/test_terraform_module_ci.py` and the fixture's
   `ci_env.py` updated. Never a pass-through of the caller's secrets.
+- Don't add an input for one module repository: module CI and CD take none from their callers, and a module that
+  differs is changed to fit (see [CLAUDE.md](CLAUDE.md)).
 - A new workflow, a new optional input or a new optional secret is a minor release; see [RELEASING.md](RELEASING.md).

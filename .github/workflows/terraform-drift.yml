@@ -108,10 +108,11 @@ jobs:
         working-directory: ${{ inputs.working-directory }}
 
     steps:
+      # The checkout keeps the job's GITHUB_TOKEN for git (persist-credentials, by default), as the callers' CI
+      # checkouts do: a caller's `make plan` may fetch from origin, and a private repository's fetch needs the token.
+      # LoopProof production's does, in www-release. The token is contents: read, and no step here pushes.
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
-        with:
-          persist-credentials: false
 
       - name: Configure AWS Credentials
         if: inputs.role-arn != ''

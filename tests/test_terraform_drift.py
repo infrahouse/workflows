@@ -301,11 +301,19 @@ def test_drift_check_runs_in_the_ci_environment(workflow: WorkflowFile):
     assert job["timeout-minutes"] == "${{ inputs.timeout-minutes }}"
 
 
-def test_drift_check_writes_nothing(workflow: WorkflowFile):
-    """The checkout keeps the job's GITHUB_TOKEN out of .git/config, and no step pushes or calls ih-github."""
+def test_checkout_keeps_the_token_for_git(workflow: WorkflowFile):
+    """
+    The checkout keeps the job's GITHUB_TOKEN for git, as the callers' CI checkouts do: a caller's make plan may fetch
+    from origin, as LoopProof production's does, and a private repository's fetch needs the token. The checkout has
+    actions/checkout's defaults, persist-credentials true among them.
+    """
     checkout = workflow.steps(DRIFT_JOB)[0]
     assert checkout["uses"].startswith("actions/checkout@")
-    assert checkout["with"] == {"persist-credentials": False}
+    assert "with" not in checkout
+
+
+def test_drift_check_writes_nothing(workflow: WorkflowFile):
+    """The token the checkout keeps only reads (test_permissions), and no step pushes or calls ih-github."""
     scripts = " ".join(step.get("run", "") for step in workflow.steps(DRIFT_JOB))
     assert "ih-github" not in scripts
     assert "git " not in scripts

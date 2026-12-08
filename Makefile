@@ -5,7 +5,8 @@ MANAGED_WORKFLOWS ?= .github/workflows/vuln-scanner-pr.yml
 PYTHON_FILES ?= scripts tests/test_check_action_pins.py tests/test_release.py tests/test_terraform_drift.py \
 	tests/test_module_zero_config.py \
 	tests/test_terraform_module_ci.py tests/fixtures/terraform-module/ci_env.py tests/fixtures/terraform-module/tests
-# The drift fixture's two environments: the plan of the first has no changes, the second's has.
+# The drift fixture's environments: the plans of in-sync, fetches-main and version-at-root have no changes,
+# drifted's has.
 DRIFT_FIXTURE := tests/fixtures/terraform-root/environments
 
 .PHONY: help
@@ -37,6 +38,8 @@ test-fixture:  ## Run the fixture module's targets, and plan the drift fixture's
 	$(MAKE) -C tests/fixtures/terraform-module bootstrap lint test
 	$(MAKE) -C $(DRIFT_FIXTURE)/in-sync expect-no-changes
 	$(MAKE) -C $(DRIFT_FIXTURE)/drifted expect-changes
+	$(MAKE) -C $(DRIFT_FIXTURE)/fetches-main expect-no-changes
+	$(MAKE) -C $(DRIFT_FIXTURE)/version-at-root expect-no-changes
 
 # Release targets, for a maintainer after a pull request merges (RELEASING.md): each checks main's commit and its
 # self-test run, shows the plan, asks, creates the immutable release vX.Y.Z, then moves the major tag (v1) to it.
@@ -67,3 +70,5 @@ clean:  ## Remove caches and the fixture's files
 	$(MAKE) -C tests/fixtures/terraform-module clean
 	$(MAKE) -C $(DRIFT_FIXTURE)/in-sync clean
 	$(MAKE) -C $(DRIFT_FIXTURE)/drifted clean
+	$(MAKE) -C $(DRIFT_FIXTURE)/fetches-main clean
+	$(MAKE) -C $(DRIFT_FIXTURE)/version-at-root clean

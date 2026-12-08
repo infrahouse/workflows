@@ -4,10 +4,10 @@ self-tests in self-test.yml.
 
 The scripts of the workflow's steps are taken from the workflow file and run with GitHub's bash command line, as the
 runner runs them, with the values GitHub would substitute for their ``env`` expressions and fakes of the commands
-they call. The live self-tests (``drift-without-changes`` and ``drift-with-changes`` in self-test.yml) run the
-workflow itself against the fixture in tests/fixtures/terraform-root; these tests cover what a green run can't show:
-the interface callers rely on, a failing command, a missing variable, and that nothing here can reach the job that
-names the config-drift environment.
+they call. The live self-tests (the ``drift-*`` jobs in self-test.yml) run the workflow itself against the fixture
+in tests/fixtures/terraform-root; these tests cover what a green run can't show: the interface callers rely on, a
+failing command, a missing variable or token, and that nothing here can reach the job that names the config-drift
+environment.
 """
 
 import json
@@ -25,6 +25,16 @@ ROOT = Path(__file__).parent.parent
 WORKFLOW = ROOT / ".github" / "workflows" / "terraform-drift.yml"
 SELF_TEST = ROOT / ".github" / "workflows" / "self-test.yml"
 FIXTURE = ROOT / "tests" / "fixtures" / "terraform-root"
+FETCHES_MAIN = FIXTURE / "environments" / "fetches-main"
+# The self-test jobs that call the drift workflow, and the fixture environment each plans.
+DRIFT_SELF_TESTS = {
+    "drift-without-changes": "in-sync",
+    "drift-with-changes": "drifted",
+    "drift-fetches-main": "fetches-main",
+    "drift-version-at-root": "version-at-root",
+}
+# A service repository's environment, relative to the repository's root.
+ENVIRONMENT = Path("environments") / "production"
 
 DRIFT_JOB = "terraform-drift"
 PR_JOB = "config-drift-pr"
@@ -178,6 +188,93 @@ class FakeCommand:
         return self._path.parent
 
 
+class DriftFixture:
+    """The drift self-tests' root configuration, tests/fixtures/terraform-root, and its environments."""
+
+    @staticmethod
+    def deployed(environment: str) -> str:
+        """
+        The input an environment's state holds, as terraform plan reads it.
+
+        :param environment: The environment's directory name, under the fixture's environments/.
+        :return: terraform_data.this's input in its terraform.tfstate.
+        """
+        state = json.loads((FIXTURE / "environments" / environment / "terraform.tfstate").read_text(encoding="utf-8"))
+        (resource,) = state["resources"]
+        return resource["instances"][0]["attributes"]["input"]["value"]
+
+    @classmethod
+    def in_sync(cls, environment: str) -> bool:
+        """
+        Whether an environment's state matches the configuration, so that its plan has no changes.
+
+        :param environment: The environment's directory name, under the fixture's environments/.
+        :return: True if its state holds the input main.tf configures.
+        """
+        configured = re.search(r'input\s*=\s*"([^"]+)"', (FIXTURE / "main.tf").read_text(encoding="utf-8")).group(1)
+        return cls.deployed(environment) == configured
+
+
+class GitRepository:
+    """A git repository in a test's directory. git reads no system or global configuration: only the repository's."""
+
+    def __init__(self, path: Path):
+        self._path = path
+
+    # --- Public properties ---
+
+    @property
+    def environment(self) -> Dict[str, str]:
+        """git's environment, without the workstation's or the runner's configuration."""
+        return {
+            "PATH": os.environ["PATH"],
+            "HOME": str(self._path.parent),
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": os.devnull,
+        }
+
+    @property
+    def path(self) -> Path:
+        """The repository's working tree."""
+        return self._path
+
+    # --- Public methods ---
+
+    def commit(self, message: str) -> str:
+        """
+        Commit nothing, with a message.
+
+        :param message: The commit's message.
+        :return: The new HEAD's SHA.
+        """
+        author = ("-c", "user.name=Self Test", "-c", "user.email=self-test@example.com")
+        self.git(*author, "commit", "--allow-empty", "--quiet", "--message", message)
+        return self.git("rev-parse", "HEAD")
+
+    def git(self, *args: str) -> str:
+        """
+        Run git in the repository.
+
+        :param args: git's arguments.
+        :return: What it printed, stripped.
+        :raises subprocess.CalledProcessError: If git fails.
+        """
+        command = ["git", "-C", str(self._path), *args]
+        return subprocess.run(command, env=self.environment, capture_output=True, text=True, check=True).stdout.strip()
+
+    def make(self, directory: Path, *targets: str) -> subprocess.CompletedProcess:
+        """
+        Run make targets in a directory, with git acting on this repository (GIT_DIR) wherever they run it.
+
+        :param directory: Where make runs.
+        :param targets: The targets.
+        :return: The finished process, its output captured.
+        """
+        environment = {**self.environment, "GIT_DIR": str(self._path / ".git")}
+        command = ["make", "--no-print-directory", *targets]
+        return subprocess.run(command, cwd=directory, env=environment, capture_output=True, text=True, check=False)
+
+
 @pytest.fixture(name="workflow")
 def fixture_workflow() -> WorkflowFile:
     """terraform-drift.yml."""
@@ -204,6 +301,32 @@ def fixture_workspace(tmp_path: Path) -> Path:
     path = tmp_path / "workspace"
     path.mkdir()
     return path
+
+
+@pytest.fixture(name="repository")
+def fixture_repository(tmp_path: Path) -> Path:
+    """A stand-in for the caller's checkout, GITHUB_WORKSPACE, with an environment's directory in it."""
+    path = tmp_path / "repository"
+    (path / ENVIRONMENT).mkdir(parents=True)
+    return path
+
+
+@pytest.fixture(name="origin")
+def fixture_origin(tmp_path: Path) -> GitRepository:
+    """A repository whose main has one commit, the clone's origin."""
+    origin = GitRepository(tmp_path / "origin")
+    origin.path.mkdir()
+    origin.git("init", "--quiet", "--initial-branch", "main")
+    origin.commit("main")
+    return origin
+
+
+@pytest.fixture(name="clone")
+def fixture_clone(origin: GitRepository) -> GitRepository:
+    """A clone of origin, as a checkout leaves the caller's repository."""
+    clone = GitRepository(origin.path.parent / "clone")
+    origin.git("clone", "--quiet", str(origin.path), str(clone.path))
+    return clone
 
 
 def toolkit_command(runner_temp: Path, name: str, stdout: str = "", exit_code: int = 0) -> FakeCommand:
@@ -301,11 +424,19 @@ def test_drift_check_runs_in_the_ci_environment(workflow: WorkflowFile):
     assert job["timeout-minutes"] == "${{ inputs.timeout-minutes }}"
 
 
-def test_drift_check_writes_nothing(workflow: WorkflowFile):
-    """The checkout keeps the job's GITHUB_TOKEN out of .git/config, and no step pushes or calls ih-github."""
+def test_checkout_keeps_the_token_for_git(workflow: WorkflowFile):
+    """
+    The checkout keeps the job's GITHUB_TOKEN for git, as the callers' CI checkouts do: a caller's make plan may fetch
+    from origin, as LoopProof production's does, and a private repository's fetch needs the token. The checkout has
+    actions/checkout's defaults, persist-credentials true among them.
+    """
     checkout = workflow.steps(DRIFT_JOB)[0]
     assert checkout["uses"].startswith("actions/checkout@")
-    assert checkout["with"] == {"persist-credentials": False}
+    assert "with" not in checkout
+
+
+def test_drift_check_writes_nothing(workflow: WorkflowFile):
+    """The token the checkout keeps only reads (test_permissions), and no step pushes or calls ih-github."""
     scripts = " ".join(step.get("run", "") for step in workflow.steps(DRIFT_JOB))
     assert "ih-github" not in scripts
     assert "git " not in scripts
@@ -351,46 +482,88 @@ def test_terraform_from_terraform_version(workflow: WorkflowFile):
     assert workflow.step(DRIFT_JOB, READ_VERSION)["id"] == "terraform-version"
 
 
-def test_reads_the_terraform_version(workflow: WorkflowFile, workspace: Path, runner_temp: Path):
-    """.terraform-version's version becomes the step's output."""
-    (workspace / ".terraform-version").write_text("1.16.4\n", encoding="utf-8")
-    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output")}
-    result = workflow.run(DRIFT_JOB, READ_VERSION, env, workspace)
+def test_reads_the_terraform_version(workflow: WorkflowFile, repository: Path, runner_temp: Path):
+    """The working directory's .terraform-version becomes the step's output; the root has none."""
+    (repository / ENVIRONMENT / ".terraform-version").write_text("1.16.4\n", encoding="utf-8")
+    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output"), "GITHUB_WORKSPACE": str(repository)}
+    result = workflow.run(DRIFT_JOB, READ_VERSION, env, repository / ENVIRONMENT)
     assert result.returncode == 0, result.stdout + result.stderr
     assert (runner_temp / "github-output").read_text(encoding="utf-8") == "version=1.16.4\n"
 
 
-def test_reads_the_terraform_version_through_a_link(workflow: WorkflowFile, tmp_path: Path, runner_temp: Path):
-    """A service repository's environment links .terraform-version to the repository's."""
-    (tmp_path / ".terraform-version").write_text("1.17.3\n", encoding="utf-8")
-    environment = tmp_path / "environments" / "production"
-    environment.mkdir(parents=True)
-    (environment / ".terraform-version").symlink_to("../../.terraform-version")
-    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output")}
-    result = workflow.run(DRIFT_JOB, READ_VERSION, env, environment)
+def test_reads_the_terraform_version_through_a_link(workflow: WorkflowFile, repository: Path, runner_temp: Path):
+    """A service repository's environment may link .terraform-version to the repository's, as LoopProof's do."""
+    (repository / ".terraform-version").write_text("1.17.3\n", encoding="utf-8")
+    (repository / ENVIRONMENT / ".terraform-version").symlink_to("../../.terraform-version")
+    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output"), "GITHUB_WORKSPACE": str(repository)}
+    result = workflow.run(DRIFT_JOB, READ_VERSION, env, repository / ENVIRONMENT)
     assert result.returncode == 0, result.stdout + result.stderr
     assert (runner_temp / "github-output").read_text(encoding="utf-8") == "version=1.17.3\n"
 
 
-@pytest.mark.parametrize("content", ["", "latest\n", "~> 1.16\n", "1.16\n", "1.16.4\n1.17.3\n", " 1.16.4 x\n"])
-def test_refuses_a_terraform_version_that_isnt_exact(
-    workflow: WorkflowFile, workspace: Path, runner_temp: Path, content: str
-):
-    """Anything but one exact version fails: setup-terraform would install the latest for an empty one."""
-    (workspace / ".terraform-version").write_text(content, encoding="utf-8")
-    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output")}
-    result = workflow.run(DRIFT_JOB, READ_VERSION, env, workspace)
+def test_reads_the_repository_roots_terraform_version(workflow: WorkflowFile, repository: Path, runner_temp: Path):
+    """
+    Without .terraform-version in the working directory, the repository root's is read, as the service repositories'
+    CI reads it: aws-service-infrahouse-app's environments have none.
+    """
+    (repository / ".terraform-version").write_text("1.17.3\n", encoding="utf-8")
+    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output"), "GITHUB_WORKSPACE": str(repository)}
+    result = workflow.run(DRIFT_JOB, READ_VERSION, env, repository / ENVIRONMENT)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (runner_temp / "github-output").read_text(encoding="utf-8") == "version=1.17.3\n"
+
+
+def test_the_working_directorys_terraform_version_wins(workflow: WorkflowFile, repository: Path, runner_temp: Path):
+    """With a .terraform-version in both places, the working directory's is read, not the root's."""
+    (repository / ".terraform-version").write_text("1.17.3\n", encoding="utf-8")
+    (repository / ENVIRONMENT / ".terraform-version").write_text("1.16.4\n", encoding="utf-8")
+    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output"), "GITHUB_WORKSPACE": str(repository)}
+    result = workflow.run(DRIFT_JOB, READ_VERSION, env, repository / ENVIRONMENT)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (runner_temp / "github-output").read_text(encoding="utf-8") == "version=1.16.4\n"
+
+
+def test_a_broken_link_doesnt_fall_back_to_the_root(workflow: WorkflowFile, repository: Path, runner_temp: Path):
+    """
+    A .terraform-version link in the working directory that leads nowhere fails: the environment has its own, broken,
+    and the root's may be another version.
+    """
+    (repository / ".terraform-version").write_text("1.17.3\n", encoding="utf-8")
+    (repository / ENVIRONMENT / ".terraform-version").symlink_to("../../missing/.terraform-version")
+    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output"), "GITHUB_WORKSPACE": str(repository)}
+    result = workflow.run(DRIFT_JOB, READ_VERSION, env, repository / ENVIRONMENT)
     assert result.returncode == 1
-    assert "::error::.terraform-version" in result.stdout
+    assert result.stdout.startswith("::error::")
+    assert f"{(repository / ENVIRONMENT).resolve()}/.terraform-version" in result.stdout
     assert not (runner_temp / "github-output").exists()
 
 
-def test_refuses_a_missing_terraform_version(workflow: WorkflowFile, workspace: Path, runner_temp: Path):
-    """Without .terraform-version in the working directory, the step fails."""
-    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output")}
-    result = workflow.run(DRIFT_JOB, READ_VERSION, env, workspace)
-    assert result.returncode != 0
-    assert ".terraform-version" in result.stderr
+@pytest.mark.parametrize("place", ["working-directory", "root"])
+@pytest.mark.parametrize("content", ["", "latest\n", "~> 1.16\n", "1.16\n", "1.16.4\n1.17.3\n", " 1.16.4 x\n"])
+def test_refuses_a_terraform_version_that_isnt_exact(
+    workflow: WorkflowFile, repository: Path, runner_temp: Path, content: str, place: str
+):  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    """
+    Anything but one exact version fails, wherever it was read, and the error names the file: setup-terraform would
+    install the latest for an empty one.
+    """
+    directory = (repository / ENVIRONMENT).resolve() if place == "working-directory" else repository
+    (directory / ".terraform-version").write_text(content, encoding="utf-8")
+    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output"), "GITHUB_WORKSPACE": str(repository)}
+    result = workflow.run(DRIFT_JOB, READ_VERSION, env, repository / ENVIRONMENT)
+    assert result.returncode == 1
+    assert result.stdout.startswith(f"::error::{directory}/.terraform-version must hold one exact Terraform version")
+    assert not (runner_temp / "github-output").exists()
+
+
+def test_refuses_a_missing_terraform_version(workflow: WorkflowFile, repository: Path, runner_temp: Path):
+    """Without .terraform-version in the working directory or at the root, the step fails, and names both paths."""
+    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output"), "GITHUB_WORKSPACE": str(repository)}
+    result = workflow.run(DRIFT_JOB, READ_VERSION, env, repository / ENVIRONMENT)
+    assert result.returncode == 1
+    assert result.stdout.startswith("::error::")
+    assert f"{(repository / ENVIRONMENT).resolve()}/.terraform-version" in result.stdout
+    assert f"{repository}/.terraform-version" in result.stdout
     assert not (runner_temp / "github-output").exists()
 
 
@@ -677,32 +850,33 @@ def drift_self_tests(self_test: WorkflowFile) -> Dict[str, dict]:
 
 
 def test_self_tests_call_the_drift_workflow_by_local_path(self_test: WorkflowFile):
-    """Twice, by local path, without a role, a CI environment or a secret, against the fixture's two environments."""
+    """By local path, without a role, a CI environment or a secret, each against one of the fixture's environments."""
     jobs = drift_self_tests(self_test)
-    assert set(jobs) == {"drift-without-changes", "drift-with-changes"}
+    assert {job_id: job["with"]["working-directory"] for job_id, job in jobs.items()} == {
+        job_id: f"{FIXTURE.relative_to(ROOT)}/environments/{environment}"
+        for job_id, environment in DRIFT_SELF_TESTS.items()
+    }
     for job_id, job in jobs.items():
         assert job["uses"] == "./.github/workflows/terraform-drift.yml", job_id
         assert "secrets" not in job, job_id
         assert job["permissions"] == {"contents": "read", "id-token": "write"}, job_id
         assert job["with"]["role-arn"] == "", job_id
         assert job["with"]["ci-environment"] == "", job_id
-    assert (
-        jobs["drift-without-changes"]["with"]["working-directory"]
-        == f"{FIXTURE.relative_to(ROOT)}/environments/in-sync"
-    )
-    assert (
-        jobs["drift-with-changes"]["with"]["working-directory"] == f"{FIXTURE.relative_to(ROOT)}/environments/drifted"
-    )
 
 
 def test_self_tests_never_reach_config_drift_pr(self_test: WorkflowFile):
     """
     config-drift-pr runs on main with drift, and would create an unprotected config-drift environment here. The
-    fixture with changes never runs on main; the one without changes does, where only drift keeps it from running.
+    fixture with changes never runs on main; every self-test that does plans an environment in sync with its state,
+    where only drift keeps config-drift-pr from running.
     """
     jobs = drift_self_tests(self_test)
     assert normalized(jobs["drift-with-changes"]["if"]) == "github.ref != 'refs/heads/main'"
-    assert "if" not in jobs["drift-without-changes"]
+    for job_id, job in jobs.items():
+        if "if" in job:
+            assert normalized(job["if"]) == "github.ref != 'refs/heads/main'", job_id
+        else:
+            assert DriftFixture.in_sync(DRIFT_SELF_TESTS[job_id]), job_id
     for job_id, job in self_test.jobs.items():
         assert "environment" not in job, job_id
         assert job.get("with", {}).get("environment", "") == "", job_id
@@ -737,17 +911,57 @@ def test_drift_output_check(self_test: WorkflowFile, workspace: Path, drift: str
 # --- The fixture ---
 
 
-@pytest.mark.parametrize("environment, in_sync", [("in-sync", True), ("drifted", False)])
-def test_fixture_state(environment: str, in_sync: bool):
-    """Both environments share the configuration; in-sync's state matches it, drifted's was changed by hand."""
-    directory = FIXTURE / "environments" / environment
-    assert os.readlink(directory / "main.tf") == "../../main.tf"
-    assert os.readlink(directory / ".terraform-version") == "../../.terraform-version"
-    configured = re.search(r'input\s*=\s*"([^"]+)"', (FIXTURE / "main.tf").read_text(encoding="utf-8")).group(1)
-    state = json.loads((directory / "terraform.tfstate").read_text(encoding="utf-8"))
-    (resource,) = state["resources"]
-    deployed = resource["instances"][0]["attributes"]["input"]["value"]
-    assert (deployed == configured) is in_sync
+@pytest.mark.parametrize(
+    "environment, expected", [("in-sync", True), ("drifted", False), ("fetches-main", True), ("version-at-root", True)]
+)
+def test_fixture_state(environment: str, expected: bool):
+    """The environments share the configuration. drifted's state was changed by hand; the others' match it."""
+    assert os.readlink(FIXTURE / "environments" / environment / "main.tf") == "../../main.tf"
+    assert DriftFixture.in_sync(environment) is expected
+
+
+def test_fixture_terraform_version():
+    """
+    The repository root's .terraform-version holds the one exact version. The fixture's links to it, and every
+    environment but version-at-root links to the fixture's. version-at-root has none: the drift check reads the root's.
+    """
+    assert re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+\n", (ROOT / ".terraform-version").read_text(encoding="utf-8"))
+    assert os.readlink(FIXTURE / ".terraform-version") == "../../../.terraform-version"
+    for environment in set(DRIFT_SELF_TESTS.values()) - {"version-at-root"}:
+        assert os.readlink(FIXTURE / "environments" / environment / ".terraform-version") == "../../.terraform-version"
+    version_at_root = FIXTURE / "environments" / "version-at-root" / ".terraform-version"
+    assert not version_at_root.exists() and not version_at_root.is_symlink()
+
+
+def test_fixture_plan_fetches_main_first():
+    """fetches-main's make plan checks git's token and fetches main from origin before it plans."""
+    result = subprocess.run(
+        ["make", "--no-print-directory", "-n", "plan"], cwd=FETCHES_MAIN, capture_output=True, text=True, check=True
+    )
+    commands = result.stdout
+    fetch = commands.index("git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main")
+    assert commands.index("git config --get-regexp") < fetch < commands.index("terraform plan")
+
+
+def test_fixture_fetch_main_needs_the_checkouts_token(origin: GitRepository, clone: GitRepository):
+    """
+    Without the token that actions/checkout keeps for git, fetch-main fails before it fetches: this repository is
+    public, so the fetch alone would pass here where a private caller's fails.
+    """
+    newer = origin.commit("Newer main")
+    result = clone.make(FETCHES_MAIN, "fetch-main")
+    assert result.returncode != 0, result.stdout + result.stderr
+    assert "no token from the checkout" in result.stderr
+    assert clone.git("rev-parse", "refs/remotes/origin/main") != newer
+
+
+def test_fixture_fetch_main_fetches_with_the_checkouts_token(origin: GitRepository, clone: GitRepository):
+    """With the token's extraheader in the clone's config, as actions/checkout leaves it, fetch-main fetches main."""
+    clone.git("config", "http.https://github.com/.extraheader", "AUTHORIZATION: basic c2VsZi10ZXN0OmZha2U=")
+    newer = origin.commit("Newer main")
+    result = clone.make(FETCHES_MAIN, "fetch-main")
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert clone.git("rev-parse", "refs/remotes/origin/main") == newer
 
 
 def test_fixture_decoy_ih_plan_fails(tmp_path: Path):

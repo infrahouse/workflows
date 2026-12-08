@@ -53,8 +53,9 @@ on:  # yamllint disable-line rule:truthy
         required: true
       working-directory:
         description: >-
-          The root configuration, relative to the repository root: where .terraform-version is, and where
-          `make bootstrap` and `make plan` run. environments/<env> in a service repository.
+          The root configuration, relative to the repository root: where `make bootstrap` and `make plan` run, and
+          whose .terraform-version is read, or the repository root's if it has none. environments/<env> in a service
+          repository.
         type: string
         default: "."
       aws-region:
@@ -108,10 +109,11 @@ jobs:
         working-directory: ${{ inputs.working-directory }}
 
     steps:
+      # The checkout keeps the job's GITHUB_TOKEN for git (persist-credentials, by default), as the callers' CI
+      # checkouts do: a caller's `make plan` may fetch from origin, and a private repository's fetch needs the token.
+      # LoopProof production's does, in www-release. The token is contents: read, and no step here pushes.
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
-        with:
-          persist-credentials: false
 
       - name: Configure AWS Credentials
         if: inputs.role-arn != ''
@@ -121,13 +123,26 @@ jobs:
           role-session-name: ${{ inputs.role-session-name }}
           aws-region: ${{ inputs.aws-region }}
 
-      # setup-terraform installs the latest Terraform for an empty version, so anything but one exact version fails.
+      # The working directory's .terraform-version, a link included, or without one the repository root's, which the
+      # service repositories' CI reads: aws-service-infrahouse-app's environments have none. A link that leads nowhere
+      # fails rather than falls back. setup-terraform installs the latest Terraform for an empty version, so anything
+      # but one exact version fails.
       - name: Read the Terraform version
         id: terraform-version
         run: |
-          version="$(cat .terraform-version)"
+          version_file="$PWD/.terraform-version"
+          if [[ ! -e "$version_file" && ! -L "$version_file" ]]; then
+            version_file="$GITHUB_WORKSPACE/.terraform-version"
+          fi
+          if [[ ! -f "$version_file" ]]; then
+            echo "::error::No readable .terraform-version, in $PWD/.terraform-version or, without one there," \
+              "at the repository root, $GITHUB_WORKSPACE/.terraform-version. One must hold one exact Terraform" \
+              "version, such as 1.16.4"
+            exit 1
+          fi
+          version="$(cat "$version_file")"
           if [[ ! "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
-            echo "::error::.terraform-version in $PWD must hold one exact Terraform version, such as 1.16.4"
+            echo "::error::$version_file must hold one exact Terraform version, such as 1.16.4"
             exit 1
           fi
           echo "version=$version" >> "$GITHUB_OUTPUT"

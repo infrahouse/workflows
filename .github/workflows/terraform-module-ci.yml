@@ -1,7 +1,8 @@
 ---
 # Terraform module CI: lint and test a module on every pull request.
 #
-# A module repository calls it from its own .github/workflows/terraform-CI.yml:
+# Every module repository calls it from its own .github/workflows/terraform-CI.yml, the same file in each, with no
+# inputs:
 #
 #   on:  # yamllint disable-line rule:truthy
 #     pull_request:
@@ -14,13 +15,12 @@
 #   jobs:
 #     terraform:
 #       uses: infrahouse/workflows/.github/workflows/terraform-module-ci.yml@v1
-#       with:
-#         role-arn: "arn:aws:iam::303467602807:role/state-bucket-tester"
 #       secrets: inherit
 #
-# This is terraform-aws-state-bucket's CI, whose other values are all the defaults.
-# Every action is pinned to a full commit SHA. See README.md for the inputs, the secrets, and Google Cloud workload
-# identity (terraform-aws-openvpn's tests).
+# The role is the repository's tester role, derived from its name: terraform-aws-<module> assumes
+# arn:aws:iam::303467602807:role/<module>-tester. Everything else is a default. A module that needs something else is
+# changed to fit; it isn't configured here (CLAUDE.md). Every action is pinned to a full commit SHA. See README.md for
+# the inputs and the secrets.
 name: Terraform module CI
 
 on:  # yamllint disable-line rule:truthy
@@ -28,10 +28,18 @@ on:  # yamllint disable-line rule:truthy
     inputs:
       role-arn:
         description: >-
-          IAM role the tests assume through OIDC, e.g. arn:aws:iam::303467602807:role/state-bucket-tester.
-          An empty string skips the AWS credentials step.
+          IAM role the tests assume through OIDC. The default, derived, is the repository's tester role,
+          arn:aws:iam::303467602807:role/<module>-tester, where <module> is the repository's name without
+          terraform-aws-; a repository named otherwise fails. An ARN names another role. An empty string skips the
+          AWS credentials step, as aws-credentials false does (v1.0's way, kept for compatibility).
         type: string
-        required: true
+        default: derived
+      aws-credentials:
+        description: >-
+          Whether the job assumes an AWS role. false skips the role and the AWS credentials step, for a job that needs
+          no AWS, such as the self-tests.
+        type: boolean
+        default: true
       aws-region:
         description: AWS region of the assumed role's session.
         type: string
@@ -76,22 +84,24 @@ on:  # yamllint disable-line rule:truthy
         description: Directory, relative to the repository root, where the make targets run.
         type: string
         default: "."
+      # The three Google inputs are deprecated: no caller uses them, and a module's tests build their Google
+      # credentials from the job's OIDC token themselves. They stay in v1 for compatibility.
       gcp-workload-identity-provider:
         description: >-
-          Google Cloud workload identity provider the tests authenticate through, by its full resource name:
-          projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>. The provider must accept
-          the default audience. An empty string, the default, skips everything about Google.
+          Deprecated. Google Cloud workload identity provider the tests authenticate through, by its full resource
+          name: projects/<number>/locations/global/workloadIdentityPools/<pool>/providers/<provider>. The provider must
+          accept the default audience. An empty string, the default, skips everything about Google.
         type: string
         default: ""
       gcp-service-account:
         description: >-
-          Service account the tests impersonate through the workload identity provider, e.g.
+          Deprecated. Service account the tests impersonate through the workload identity provider, e.g.
           openvpn-tester@openvpn-427715.iam.gserviceaccount.com. Required with gcp-workload-identity-provider.
         type: string
         default: ""
       gcp-project:
         description: >-
-          Google Cloud project ID, the GOOGLE_PROJECT variable of the tests. Required with
+          Deprecated. Google Cloud project ID, the GOOGLE_PROJECT variable of the tests. Required with
           gcp-workload-identity-provider.
         type: string
         default: ""
@@ -131,11 +141,49 @@ jobs:
       - name: Checkout
         uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
 
+      # The role the job assumes, if any. With role-arn's default, derived, it is ROLE_ARN_FORMAT filled in from the
+      # caller's repository name (github.repository is the caller's): a name that isn't terraform-aws-<module> fails
+      # here instead of guessing. Module CD's step runs the same script; only ROLE_ARN_FORMAT differs.
+      - name: Choose the AWS role
+        id: aws-role
+        env:
+          AWS_CREDENTIALS: ${{ inputs.aws-credentials }}
+          ROLE_ARN: ${{ inputs.role-arn }}
+          REPOSITORY: ${{ github.repository }}
+          ROLE_ARN_FORMAT: "arn:aws:iam::303467602807:role/<module>-tester"
+        run: |
+          module_format='^terraform-aws-[a-z0-9]+(-[a-z0-9]+)*$'
+          if [ "$AWS_CREDENTIALS" != "true" ]; then
+            if [ -n "$ROLE_ARN" ] && [ "$ROLE_ARN" != "derived" ]; then
+              echo "::error::aws-credentials is false, but role-arn is $ROLE_ARN: pass one or the other"
+              exit 1
+            fi
+            role=""
+            echo "No AWS role: aws-credentials is false"
+          elif [ -z "$ROLE_ARN" ]; then
+            role=""
+            echo "No AWS role: role-arn is empty (v1.0's way to skip it, the same as aws-credentials: false)"
+          elif [ "$ROLE_ARN" = "derived" ]; then
+            name="${REPOSITORY#*/}"
+            if [[ ! "$name" =~ $module_format ]]; then
+              echo "::error::Can't derive the AWS role: the repository's name, '$name', isn't" \
+                "terraform-aws-<module>. Pass role-arn, or aws-credentials: false for a job without AWS"
+              exit 1
+            fi
+            role="${ROLE_ARN_FORMAT//<module>/${name#terraform-aws-}}"
+            role="${role//<repository>/$name}"
+            echo "The AWS role, derived from the repository's name, $name: $role"
+          else
+            role="$ROLE_ARN"
+            echo "The AWS role, from role-arn: $role"
+          fi
+          echo "arn=$role" >> "$GITHUB_OUTPUT"
+
       - name: Configure AWS Credentials
-        if: inputs.role-arn != ''
+        if: steps.aws-role.outputs.arn != ''
         uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708  # v5.1.1
         with:
-          role-to-assume: ${{ inputs.role-arn }}
+          role-to-assume: ${{ steps.aws-role.outputs.arn }}
           role-session-name: ${{ inputs.role-session-name }}
           role-duration-seconds: ${{ inputs.role-duration-seconds }}
           aws-region: ${{ inputs.aws-region }}

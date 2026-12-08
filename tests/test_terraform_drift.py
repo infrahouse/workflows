@@ -32,6 +32,8 @@ DRIFT_SELF_TESTS = {
     "drift-with-changes": "drifted",
     "drift-fetches-main": "fetches-main",
 }
+# A service repository's environment, relative to the repository's root.
+ENVIRONMENT = Path("environments") / "production"
 
 DRIFT_JOB = "terraform-drift"
 PR_JOB = "config-drift-pr"
@@ -300,6 +302,14 @@ def fixture_workspace(tmp_path: Path) -> Path:
     return path
 
 
+@pytest.fixture(name="repository")
+def fixture_repository(tmp_path: Path) -> Path:
+    """A stand-in for the caller's checkout, GITHUB_WORKSPACE, with an environment's directory in it."""
+    path = tmp_path / "repository"
+    (path / ENVIRONMENT).mkdir(parents=True)
+    return path
+
+
 @pytest.fixture(name="origin")
 def fixture_origin(tmp_path: Path) -> GitRepository:
     """A repository whose main has one commit, the clone's origin."""
@@ -471,46 +481,88 @@ def test_terraform_from_terraform_version(workflow: WorkflowFile):
     assert workflow.step(DRIFT_JOB, READ_VERSION)["id"] == "terraform-version"
 
 
-def test_reads_the_terraform_version(workflow: WorkflowFile, workspace: Path, runner_temp: Path):
-    """.terraform-version's version becomes the step's output."""
-    (workspace / ".terraform-version").write_text("1.16.4\n", encoding="utf-8")
-    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output")}
-    result = workflow.run(DRIFT_JOB, READ_VERSION, env, workspace)
+def test_reads_the_terraform_version(workflow: WorkflowFile, repository: Path, runner_temp: Path):
+    """The working directory's .terraform-version becomes the step's output; the root has none."""
+    (repository / ENVIRONMENT / ".terraform-version").write_text("1.16.4\n", encoding="utf-8")
+    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output"), "GITHUB_WORKSPACE": str(repository)}
+    result = workflow.run(DRIFT_JOB, READ_VERSION, env, repository / ENVIRONMENT)
     assert result.returncode == 0, result.stdout + result.stderr
     assert (runner_temp / "github-output").read_text(encoding="utf-8") == "version=1.16.4\n"
 
 
-def test_reads_the_terraform_version_through_a_link(workflow: WorkflowFile, tmp_path: Path, runner_temp: Path):
-    """A service repository's environment links .terraform-version to the repository's."""
-    (tmp_path / ".terraform-version").write_text("1.17.3\n", encoding="utf-8")
-    environment = tmp_path / "environments" / "production"
-    environment.mkdir(parents=True)
-    (environment / ".terraform-version").symlink_to("../../.terraform-version")
-    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output")}
-    result = workflow.run(DRIFT_JOB, READ_VERSION, env, environment)
+def test_reads_the_terraform_version_through_a_link(workflow: WorkflowFile, repository: Path, runner_temp: Path):
+    """A service repository's environment may link .terraform-version to the repository's, as LoopProof's do."""
+    (repository / ".terraform-version").write_text("1.17.3\n", encoding="utf-8")
+    (repository / ENVIRONMENT / ".terraform-version").symlink_to("../../.terraform-version")
+    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output"), "GITHUB_WORKSPACE": str(repository)}
+    result = workflow.run(DRIFT_JOB, READ_VERSION, env, repository / ENVIRONMENT)
     assert result.returncode == 0, result.stdout + result.stderr
     assert (runner_temp / "github-output").read_text(encoding="utf-8") == "version=1.17.3\n"
 
 
-@pytest.mark.parametrize("content", ["", "latest\n", "~> 1.16\n", "1.16\n", "1.16.4\n1.17.3\n", " 1.16.4 x\n"])
-def test_refuses_a_terraform_version_that_isnt_exact(
-    workflow: WorkflowFile, workspace: Path, runner_temp: Path, content: str
-):
-    """Anything but one exact version fails: setup-terraform would install the latest for an empty one."""
-    (workspace / ".terraform-version").write_text(content, encoding="utf-8")
-    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output")}
-    result = workflow.run(DRIFT_JOB, READ_VERSION, env, workspace)
+def test_reads_the_repository_roots_terraform_version(workflow: WorkflowFile, repository: Path, runner_temp: Path):
+    """
+    Without .terraform-version in the working directory, the repository root's is read, as the service repositories'
+    CI reads it: aws-service-infrahouse-app's environments have none.
+    """
+    (repository / ".terraform-version").write_text("1.17.3\n", encoding="utf-8")
+    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output"), "GITHUB_WORKSPACE": str(repository)}
+    result = workflow.run(DRIFT_JOB, READ_VERSION, env, repository / ENVIRONMENT)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (runner_temp / "github-output").read_text(encoding="utf-8") == "version=1.17.3\n"
+
+
+def test_the_working_directorys_terraform_version_wins(workflow: WorkflowFile, repository: Path, runner_temp: Path):
+    """With a .terraform-version in both places, the working directory's is read, not the root's."""
+    (repository / ".terraform-version").write_text("1.17.3\n", encoding="utf-8")
+    (repository / ENVIRONMENT / ".terraform-version").write_text("1.16.4\n", encoding="utf-8")
+    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output"), "GITHUB_WORKSPACE": str(repository)}
+    result = workflow.run(DRIFT_JOB, READ_VERSION, env, repository / ENVIRONMENT)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert (runner_temp / "github-output").read_text(encoding="utf-8") == "version=1.16.4\n"
+
+
+def test_a_broken_link_doesnt_fall_back_to_the_root(workflow: WorkflowFile, repository: Path, runner_temp: Path):
+    """
+    A .terraform-version link in the working directory that leads nowhere fails: the environment has its own, broken,
+    and the root's may be another version.
+    """
+    (repository / ".terraform-version").write_text("1.17.3\n", encoding="utf-8")
+    (repository / ENVIRONMENT / ".terraform-version").symlink_to("../../missing/.terraform-version")
+    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output"), "GITHUB_WORKSPACE": str(repository)}
+    result = workflow.run(DRIFT_JOB, READ_VERSION, env, repository / ENVIRONMENT)
     assert result.returncode == 1
-    assert "::error::.terraform-version" in result.stdout
+    assert result.stdout.startswith("::error::")
+    assert f"{(repository / ENVIRONMENT).resolve()}/.terraform-version" in result.stdout
     assert not (runner_temp / "github-output").exists()
 
 
-def test_refuses_a_missing_terraform_version(workflow: WorkflowFile, workspace: Path, runner_temp: Path):
-    """Without .terraform-version in the working directory, the step fails."""
-    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output")}
-    result = workflow.run(DRIFT_JOB, READ_VERSION, env, workspace)
-    assert result.returncode != 0
-    assert ".terraform-version" in result.stderr
+@pytest.mark.parametrize("place", ["working-directory", "root"])
+@pytest.mark.parametrize("content", ["", "latest\n", "~> 1.16\n", "1.16\n", "1.16.4\n1.17.3\n", " 1.16.4 x\n"])
+def test_refuses_a_terraform_version_that_isnt_exact(
+    workflow: WorkflowFile, repository: Path, runner_temp: Path, content: str, place: str
+):  # pylint: disable=too-many-arguments,too-many-positional-arguments
+    """
+    Anything but one exact version fails, wherever it was read, and the error names the file: setup-terraform would
+    install the latest for an empty one.
+    """
+    directory = (repository / ENVIRONMENT).resolve() if place == "working-directory" else repository
+    (directory / ".terraform-version").write_text(content, encoding="utf-8")
+    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output"), "GITHUB_WORKSPACE": str(repository)}
+    result = workflow.run(DRIFT_JOB, READ_VERSION, env, repository / ENVIRONMENT)
+    assert result.returncode == 1
+    assert result.stdout.startswith(f"::error::{directory}/.terraform-version must hold one exact Terraform version")
+    assert not (runner_temp / "github-output").exists()
+
+
+def test_refuses_a_missing_terraform_version(workflow: WorkflowFile, repository: Path, runner_temp: Path):
+    """Without .terraform-version in the working directory or at the root, the step fails, and names both paths."""
+    env = {"GITHUB_OUTPUT": str(runner_temp / "github-output"), "GITHUB_WORKSPACE": str(repository)}
+    result = workflow.run(DRIFT_JOB, READ_VERSION, env, repository / ENVIRONMENT)
+    assert result.returncode == 1
+    assert result.stdout.startswith("::error::")
+    assert f"{(repository / ENVIRONMENT).resolve()}/.terraform-version" in result.stdout
+    assert f"{repository}/.terraform-version" in result.stdout
     assert not (runner_temp / "github-output").exists()
 
 

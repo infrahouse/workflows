@@ -51,7 +51,8 @@ make clean              # Remove caches and the fixture's files
 - `tests/fixtures/terraform-module/`: the fixture module the module CI and CD self-tests run against. Its `ci_env.py`
   checks each step's variables in a job; `tests/test_google_credentials.py` checks the Google credential file.
 - `tests/fixtures/terraform-root/`: the root configuration the drift self-tests plan, without AWS. Its environments
-  `in-sync` and `drifted` share it and differ only in their committed state.
+  `in-sync` and `drifted` share it and differ only in their committed state; `fetches-main`, in sync, fetches `main`
+  from origin in its `make plan`, and checks that git has the checkout's token.
 
 ## The pinning rule
 

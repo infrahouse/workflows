@@ -221,7 +221,10 @@ between them; nothing in the workflow is specific to a caller.
 - **`Terraform Drift Detection`** (job `terraform-drift`) plans as the caller's CI does: checkout, CI's role through
   OIDC in CI's environment, Terraform from `.terraform-version` (without setup-terraform's wrapper), Python in a
   virtualenv of the job's, `make bootstrap`, `make plan`. Then `ih-plan has-changes tf.plan` sets `drift`, `true` or
-  `false`, the job's output and the workflow's. It writes nothing.
+  `false`, the job's output and the workflow's. It writes nothing. The checkout keeps the job's `GITHUB_TOKEN` for
+  git, as the callers' CI checkouts do, so that `make plan` can fetch from origin: LoopProof production's runs
+  `www-release`, which fetches `main`, and a private repository's fetch needs the token. The token is
+  `contents: read`.
 - **`Open or update the drift pull request`** (job `config-drift-pr`) runs only on `main` (`github.ref` is
   `refs/heads/main`) and only when `drift` is `true`, in the caller's environment `config-drift`. It assumes the
   environment's `CONFIG_DRIFT_ROLE_ARN` and runs
@@ -276,8 +279,10 @@ older toolkit without `ih-plan has-changes` included. A newer toolkit is a patch
    without it.
 6. **The App `infrahouse-config-drift`** installed: it is on every repository of the organization.
 7. **A caller workflow** that runs on `schedule` (and `workflow_dispatch`), grants `contents: read` and
-   `id-token: write`, and sets `concurrency`. Concurrency stays in the caller, so that it can share a group with the
-   repository's CI and CD: a drift plan holds the state lock.
+   `id-token: write`, and sets `concurrency`, with `cancel-in-progress: false`. Concurrency stays in the caller, so
+   that it can share a group with the repository's CI and CD: a drift plan holds the state lock. A caller with a
+   matrix sets `fail-fast: false`: a Terraform run must never be cancelled, and with GitHub's default one
+   environment's failure cancels the others' plans, which leaves their state locked.
 
 #### Variables and the OIDC subject in a called workflow
 
@@ -336,6 +341,8 @@ permissions:
 jobs:
   config-drift-check:
     strategy:
+      # One environment's failure must not cancel another's plan, which would leave its state locked.
+      fail-fast: false
       matrix:
         env: ["production", "staging"]
     concurrency:
@@ -473,6 +480,7 @@ tests the commit under review. It uses no AWS role and no secrets.
 | `drift-without-changes-output` | Checks that its `drift` is `false`. |
 | `drift-with-changes / Terraform Drift Detection` | The drift workflow on a drifted state; on pull requests only. |
 | `drift-with-changes-output` | Checks that its `drift` is `true`. |
+| `drift-fetches-main / Terraform Drift Detection` | The drift workflow where `make plan` fetches `main` from origin. |
 | `scanner-public / osv-scan` | The public scanner with today's arguments. |
 | `scanner-public-scan / osv-scan` | The public scanner with `-r ./`: it scans this repository's `requirements.txt`. |
 | `scanner-private / osv-scan` | The private scanner on the self-hosted runners. |
@@ -508,16 +516,22 @@ first on the job's `PATH`, so the step runs `tests/fixtures/terraform-module/bin
 publishes nothing and fails unless it is called with exactly `upload`.
 
 The drift self-tests run against [`tests/fixtures/terraform-root`](tests/fixtures/terraform-root), which plans without
-AWS: one configuration, a `terraform_data` resource (Terraform's own, no provider to download), linked from two
-environments laid out as a service repository's, `environments/in-sync` and `environments/drifted`. They differ only in
+AWS: one configuration, a `terraform_data` resource (Terraform's own, no provider to download), linked from
+environments laid out as a service repository's. `environments/in-sync` and `environments/drifted` differ only in
 their committed `terraform.tfstate`, which `terraform plan` reads and never writes: `in-sync`'s matches the
-configuration, `drifted`'s input was changed by hand. Neither job has a role or a CI environment. The fixture's
+configuration, `drifted`'s input was changed by hand. No job has a role or a CI environment. The fixture's
 `make bootstrap` checks that it runs in the job's virtualenv and puts a decoy `ih-plan`, which fails, first on the
 `PATH`, as a caller's bootstrap may install an older toolkit: the drift check passes only with its own.
 
-Neither self-test may reach `config-drift-pr`: it would create a `config-drift` environment here, unprotected. On a
-pull request, whose ref isn't `main`, `config-drift-pr` is skipped by its own condition. On `main`, only `in-sync` runs,
-and `drift` is `false`; `drift-with-changes` has `if: github.ref != 'refs/heads/main'`.
+A third environment, `fetches-main`, is in sync as `in-sync` is, and its `make plan` fetches `main` from origin first,
+as LoopProof production's does. A private repository's fetch needs the token the checkout keeps for git; this one is
+public and would fetch without it, so the target first checks that git has the token (the `http.<url>.extraheader`
+that actions/checkout configures), without printing it. `drift-fetches-main` runs it on pull requests and on `main`.
+
+No drift self-test may reach `config-drift-pr`: it would create a `config-drift` environment here, unprotected. On a
+pull request, whose ref isn't `main`, `config-drift-pr` is skipped by its own condition. On `main`, only the
+environments in sync with their state run, and `drift` is `false`; `drift-with-changes` has
+`if: github.ref != 'refs/heads/main'`.
 [`tests/test_terraform_drift.py`](tests/test_terraform_drift.py), in `workflow-lint`, checks both, and runs the
 workflow's step scripts with fakes of the commands they call: the Terraform version, the toolkit's virtualenv at 2.74.0,
 `ih-plan has-changes`, `ih-github config-drift-pr`, the missing variables, and failures.

@@ -129,9 +129,10 @@ release (see [CLAUDE.md](CLAUDE.md)).
 
 #### Google Cloud workload identity (deprecated)
 
-No caller uses the three `gcp-*` inputs: terraform-aws-openvpn's tests build their Google credentials from the job's
-OIDC token themselves, which every step of the job can request (`id-token: write`). The inputs stay in v1 for
-compatibility, and work as follows.
+No caller uses the three `gcp-*` inputs, and none should start. A module whose tests need Google credentials builds
+them in its own tests, from the job's OIDC token, which every step of the job can request (`id-token: write`).
+terraform-aws-openvpn doesn't yet: its CI gets them from a `google-github-actions/auth@v2` step, and must build them in
+its tests before it becomes the zero-input caller. The inputs stay in v1 for compatibility, and work as follows.
 
 With `gcp-workload-identity-provider` set, the test step gets Google Cloud credentials through workload identity
 federation. No third-party action is involved:
@@ -184,9 +185,10 @@ jobs:
 ```
 
 **Role:** `role-arn`'s default, `derived`, is the repository's registry role. `terraform-aws-<module>` assumes
-`arn:aws:iam::493370826424:role/ih-tf-terraform-aws-<module>-github`, the role every module's CD assumes today, which
-trusts the `production` environment only. A repository named otherwise fails, an ARN in
-`role-arn` names another role, and `aws-credentials: false` or an empty `role-arn` turns AWS off, as in module CI.
+`arn:aws:iam::493370826424:role/ih-tf-terraform-aws-<module>-github`, the role every module's CD assumes today. It
+trusts the repository's OIDC subjects (`repo:infrahouse/<repository>:*`), with or without an environment. A repository
+named otherwise fails, an ARN in `role-arn` names another role, and `aws-credentials: false` or an empty `role-arn`
+turns AWS off, as in module CI.
 
 **Permissions:** `id-token: write`, `contents: read`.
 
@@ -202,7 +204,7 @@ trusts the `production` environment only. A repository named otherwise fails, an
 | `role-session-name` | `github-actions` | Session name, as CloudTrail records it. |
 | `timeout-minutes` | `60` | Job timeout. |
 | `runs-on` | `'["self-hosted", "Linux", "noble"]'` | Runner labels as JSON. |
-| `environment` | `production` | Deployment environment. The registry role trusts `production` only. |
+| `environment` | `production` | Deployment environment of the job. `""` runs it without one. |
 | `python-version` | `"3.13"` | Python for `actions/setup-python`, module CI's. `""` skips the step. |
 | `working-directory` | `.` | Where `make bootstrap` and the upload run. |
 
@@ -478,7 +480,7 @@ tests the commit under review. It uses no AWS role and no secrets.
 
 The module CI jobs check each step's variables: the fixture's targets run
 [`ci_env.py`](tests/fixtures/terraform-module/ci_env.py) first, which fails when a step has a variable it shouldn't
-or lacks one it should. It prints only names and whether each is unset or empty. In both, `GITHUB_TOKEN` is in the
+or lacks one it should. It prints only names and whether each is unset or empty. In all three, `GITHUB_TOKEN` is in the
 three `make` steps, `CI_TEST_TOKEN` and `OPENVPN_CLIENT_SECRET` in the test step only, empty, as no self-test passes a
 secret. `GOOGLE_APPLICATION_CREDENTIALS` and `GOOGLE_PROJECT` are in `module-ci-google`'s test step only. In the
 module CD jobs, whose bootstrap runs the same check, the bootstrap step has none of them.
@@ -499,7 +501,7 @@ a GitHub OIDC token with the provider's default audience. The job's log shows it
 [`tests/test_terraform_module_ci.py`](tests/test_terraform_module_ci.py), in `workflow-lint`, runs the Google steps'
 scripts and the test step's from the workflow file: invalid inputs, a stale directory, and the removal after a failed
 test step. What only a real pool can show (Google's STS accepting the token, the impersonation, Terraform's google
-provider) is tested when terraform-aws-openvpn calls the workflow.
+provider) isn't tested: no caller passes these inputs.
 
 The CD self-test runs the workflow's real `ih-registry upload` step. The fixture's `make bootstrap` puts its `bin/`
 first on the job's `PATH`, so the step runs `tests/fixtures/terraform-module/bin/ih-registry`, a stand-in that

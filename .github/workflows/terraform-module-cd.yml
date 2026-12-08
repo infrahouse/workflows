@@ -55,8 +55,7 @@ on:  # yamllint disable-line rule:truthy
         default: '["self-hosted", "Linux", "noble"]'
       environment:
         description: >-
-          Deployment environment of the job. The registry role trusts the production environment only.
-          An empty string runs the job without one.
+          Deployment environment of the job. An empty string runs the job without one.
         type: string
         default: production
       python-version:

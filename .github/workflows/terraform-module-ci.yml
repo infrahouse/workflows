@@ -84,8 +84,8 @@ on:  # yamllint disable-line rule:truthy
         description: Directory, relative to the repository root, where the make targets run.
         type: string
         default: "."
-      # The three Google inputs are deprecated: no caller uses them, and a module's tests build their Google
-      # credentials from the job's OIDC token themselves. They stay in v1 for compatibility.
+      # The three Google inputs are deprecated: no caller uses them, and none should start. A module whose tests need
+      # Google credentials builds them in its own tests, from the job's OIDC token. They stay in v1 for compatibility.
       gcp-workload-identity-provider:
         description: >-
           Deprecated. Google Cloud workload identity provider the tests authenticate through, by its full resource

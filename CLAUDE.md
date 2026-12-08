@@ -82,7 +82,9 @@ environment, `production` for CD, Terraform `latest`.
   Makefile, its tests), not as a new input, a caller setting or a special case here.
 - The inputs that exist stay in v1 for compatibility and for the self-tests: `role-arn` (an ARN, or `""`, v1.0's way to
   skip AWS), `aws-credentials: false` to turn AWS off, `working-directory` and the targets. The Google inputs are
-  deprecated: openvpn's tests build their Google credentials from the job's OIDC token.
+  deprecated, and no caller may start using them: a module whose tests need Google credentials builds them in its own
+  tests, from the job's OIDC token. terraform-aws-openvpn doesn't yet (its CI uses `google-github-actions/auth@v2`),
+  and must before its CI becomes the zero-input caller.
 - A default is the configuration every module runs: change it only as a decision for all of them, with
   `tests/test_module_zero_config.py`, and say in the pull request which release it is under `RELEASING.md`
   (a changed default is listed as major there).

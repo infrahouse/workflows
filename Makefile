@@ -3,6 +3,7 @@
 # The file github-control pushes here and pins itself (see CLAUDE.md); the pin check skips it.
 MANAGED_WORKFLOWS ?= .github/workflows/vuln-scanner-pr.yml
 PYTHON_FILES ?= scripts tests/test_check_action_pins.py tests/test_release.py tests/test_terraform_drift.py \
+	tests/test_module_zero_config.py \
 	tests/test_terraform_module_ci.py tests/fixtures/terraform-module/ci_env.py tests/fixtures/terraform-module/tests
 # The drift fixture's two environments: the plan of the first has no changes, the second's has.
 DRIFT_FIXTURE := tests/fixtures/terraform-root/environments
@@ -28,7 +29,7 @@ lint:  ## yamllint, actionlint, the pin check, black and pylint
 	pylint $(PYTHON_FILES)
 
 .PHONY: test
-test:  ## Test the pin check, the release script, and module CI's and the drift workflow's step scripts
+test:  ## Test the pin check, the release script, module CI's and CD's steps, and the drift workflow's
 	pytest -v
 
 .PHONY: test-fixture

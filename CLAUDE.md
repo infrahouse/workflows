@@ -24,7 +24,7 @@ ticket SEC-46; [README.md](README.md) documents each workflow's inputs, secrets 
 ```bash
 make bootstrap          # Install the Python dependencies (in a virtualenv)
 make lint               # yamllint, actionlint, the pin check, black, pylint
-make test               # Test the pin check, the release script, module CI's and the drift workflow's steps
+make test               # Test the pin check, the release script, module CI's and CD's and the drift workflow's steps
 make test-fixture       # Run the fixture module's bootstrap, lint and test; plan the drift fixture's environments
 make format             # black and terraform fmt
 make release-minor      # A maintainer's promotion (also release-patch, release-major); see RELEASING.md
@@ -46,6 +46,8 @@ make clean              # Remove caches and the fixture's files
 - `scripts/check_action_pins.py`: the pin check; its tests are in `tests/test_check_action_pins.py`.
 - `scripts/release.py`: the `make release-*` targets' promotion; its tests are in `tests/test_release.py`.
 - `tests/test_terraform_module_ci.py`: which module CI steps get which secrets, and its Google steps' scripts, run.
+- `tests/test_module_zero_config.py`: module CI's and CD's role derivation, run for several repository names, the
+  `aws-credentials` switch, and both workflows' defaults, which are the configuration every module runs.
 - `tests/fixtures/terraform-module/`: the fixture module the module CI and CD self-tests run against. Its `ci_env.py`
   checks each step's variables in a job; `tests/test_google_credentials.py` checks the Google credential file.
 - `tests/fixtures/terraform-root/`: the root configuration the drift self-tests plan, without AWS. Its environments
@@ -66,6 +68,27 @@ uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
   `vulnerability-scanner-public.yml` does with Google's OSV workflow).
 - `make lint` runs the pin check over `.github/`; the `workflow-lint` self-test runs it on every pull request.
 
+## Module CI and CD take no settings
+
+Every module repository's CI and CD caller is the same file, with no `with:` (decided 2026-12-07): no per-repository
+settings in the callers or in github-control's `repos.tf`. The roles are derived from the repository's name, in
+the `Choose the AWS role` step: `terraform-aws-<module>` assumes `arn:aws:iam::303467602807:role/<module>-tester` in
+CI and `arn:aws:iam::493370826424:role/ih-tf-terraform-aws-<module>-github` in CD, and any other name fails. Every
+other value is a default: Python 3.13 in both, the noble runners, CI's 120 minutes and 7200-second session, no CI
+environment, `production` for CD, Terraform `latest`.
+
+- **A module that differs is fixed in the module, not configured here.** A longer test, another Python or region, a
+  Terraform version matrix, Google credentials or a separate lint step changes in the module repository (its
+  Makefile, its tests), not as a new input, a caller setting or a special case here.
+- The inputs that exist stay in v1 for compatibility and for the self-tests: `role-arn` (an ARN, or `""`, v1.0's way to
+  skip AWS), `aws-credentials: false` to turn AWS off, `working-directory` and the targets. The Google inputs are
+  deprecated, and no caller may start using them: a module whose tests need Google credentials builds them in its own
+  tests, from the job's OIDC token. terraform-aws-openvpn doesn't yet (its CI uses `google-github-actions/auth@v2`),
+  and must before its CI becomes the zero-input caller.
+- A default is the configuration every module runs: change it only as a decision for all of them, with
+  `tests/test_module_zero_config.py`, and say in the pull request which release it is under `RELEASING.md`: major,
+  unless no caller relies on the default (every caller passes the input), and the pull request names the callers.
+
 ## Test secrets are an explicit list
 
 `terraform-module-ci.yml` declares every secret it reads under `on.workflow_call.secrets`, each `required: false`, and
@@ -85,7 +108,8 @@ caller doesn't have is an empty variable.
 
 `self-test.yml` calls each shared workflow as `./.github/workflows/<file>.yml`, so a pull request tests its own
 commit. Never call them there as `infrahouse/workflows/...@v1`: that tests the released version, and Renovate would
-pin the reference. The self-tests use no AWS role and no secrets: `role-arn` is empty, and no job passes
+pin the reference. The self-tests use no AWS role and no secrets: the module jobs pass `aws-credentials: false` or
+v1.0's empty `role-arn` (this repository's name derives no role), the drift jobs an empty `role-arn`, and no job passes
 `secrets: inherit`. They run on every pull request, Renovate's included, and on every push to `main`, so the commit a
 maintainer promotes has its own run.
 

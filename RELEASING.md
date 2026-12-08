@@ -120,10 +120,15 @@ release.
 ## When to bump
 
 - **Minor**, `v1.N+1.0`: a new workflow, or a new optional input or secret whose default keeps today's behavior.
+  Also a changed default that no caller relies on: every caller of the workflow passes that input itself, so no run
+  changes. The pull request, which the generated release notes link, names the default, its old value and the callers
+  it checked. v1.3.0 changed module CD's `python-version` from `"3.14"` to `"3.13"` this way: its only caller,
+  terraform-aws-state-bucket, passes `"3.13"`.
 - **Patch**, `v1.N.M+1`: a fix, or Renovate's pin updates, that changes no input. If an updated action changes what
   callers see (for example a newer runner it requires), say so in the release notes.
-- **Major**, `v2.0.0`: anything that can break a caller. A removed or renamed input, a changed default or meaning, a
-  new required input, more `permissions`, or a renamed workflow file or job, which renames the callers' checks.
+- **Major**, `v2.0.0`: anything that can break a caller. A removed or renamed input, a changed default that a caller
+  relies on, a changed meaning, a new required input, more `permissions`, or a renamed workflow file or job, which
+  renames the callers' checks.
 
 A major release gets its own moving tag, `v2`, promoted and rolled back the same way (`make release-major`, or
 `git push -f origin "${SHA:?}:refs/tags/v2"` by hand). `v1` stays where it is, and callers move to `@v2`

@@ -45,17 +45,20 @@ on:  # yamllint disable-line rule:truthy
         type: string
         default: us-west-1
       role-duration-seconds:
-        description: Session duration of the assumed role, in seconds.
+        description: >-
+          Session duration of the assumed role, in seconds. The default, 8 hours, outlasts the job's timeout. The role
+          must allow it: every module tester role allows 12 hours (43200), AWS's maximum.
         type: number
-        default: 7200
+        default: 28800
       role-session-name:
         description: Session name of the assumed role, as CloudTrail records it.
         type: string
         default: terraform-ci
       timeout-minutes:
-        description: Job timeout, in minutes.
+        description: >-
+          Job timeout, in minutes. The default, 4 hours, fits the longest module test, which takes up to 2.5 hours.
         type: number
-        default: 120
+        default: 240
       runs-on:
         description: Runner labels, as JSON. A list, e.g. '["self-hosted", "Linux"]', or a string, '"ubuntu-latest"'.
         type: string

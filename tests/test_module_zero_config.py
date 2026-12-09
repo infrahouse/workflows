@@ -31,6 +31,9 @@ FIXTURE = "tests/fixtures/terraform-module"
 CI_ROLE_FORMAT = "arn:aws:iam::303467602807:role/<module>-tester"
 CD_ROLE_FORMAT = "arn:aws:iam::493370826424:role/ih-tf-<repository>-github"
 NOBLE = '["self-hosted", "Linux", "noble"]'
+# The module tester roles' maximum session duration, 12 hours (max_session_duration = 12 * 3600 in
+# aws-control-303467602807's aws_iam_role.tester.tf), also AWS's maximum. AWS refuses a longer session.
+TESTER_ROLE_MAX_SESSION_SECONDS = 12 * 3600
 
 # The decided configuration: what a caller with no `with:` block runs. One Python, 3.13; one runner set; module CI's
 # timeout and role session; no CI environment, production for CD; Terraform latest, no matrix.
@@ -38,9 +41,9 @@ EXPECTED_CI_INPUTS = {
     "role-arn": ("string", "derived"),
     "aws-credentials": ("boolean", True),
     "aws-region": ("string", "us-west-1"),
-    "role-duration-seconds": ("number", 7200),
+    "role-duration-seconds": ("number", 28800),
     "role-session-name": ("string", "terraform-ci"),
-    "timeout-minutes": ("number", 120),
+    "timeout-minutes": ("number", 240),
     "runs-on": ("string", NOBLE),
     "environment": ("string", ""),
     "python-version": ("string", "3.13"),
@@ -271,6 +274,16 @@ def test_module_ci_defaults(ci: ModuleWorkflow):
 def test_module_cd_defaults(cd: ModuleWorkflow):
     """Module CD's inputs and their defaults are the decided configuration; its Python is module CI's."""
     assert cd.input_specs == EXPECTED_CD_INPUTS
+
+
+def test_module_ci_role_session_outlasts_the_job(ci: ModuleWorkflow):
+    """
+    Module CI's default role session lasts longer than its default timeout, so the credentials don't expire while the
+    job runs, and no longer than the tester roles allow, or assuming the role fails.
+    """
+    timeout_minutes = ci.input_specs["timeout-minutes"][1]
+    session_seconds = ci.input_specs["role-duration-seconds"][1]
+    assert timeout_minutes * 60 < session_seconds <= TESTER_ROLE_MAX_SESSION_SECONDS
 
 
 def test_no_input_is_required(workflow: ModuleWorkflow):

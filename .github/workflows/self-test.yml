@@ -19,7 +19,7 @@ permissions:
 jobs:
   # Module CI as every module repository calls it, with no inputs but the two a self-test needs: AWS off through
   # aws-credentials (this repository's name derives no role, and fails), and the fixture's directory. Everything else
-  # is the default: Python 3.13, Terraform latest, the noble runners, 120 minutes, no environment, make lint and test.
+  # is the default: Python 3.13, Terraform latest, the noble runners, 240 minutes, no environment, make lint and test.
   module-ci-defaults:
     uses: ./.github/workflows/terraform-module-ci.yml
     permissions:

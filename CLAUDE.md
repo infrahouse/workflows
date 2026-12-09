@@ -78,8 +78,10 @@ Every module repository's CI and CD caller is the same file, with no `with:` (de
 settings in the callers or in github-control's `repos.tf`. The roles are derived from the repository's name, in
 the `Choose the AWS role` step: `terraform-aws-<module>` assumes `arn:aws:iam::303467602807:role/<module>-tester` in
 CI and `arn:aws:iam::493370826424:role/ih-tf-terraform-aws-<module>-github` in CD, and any other name fails. Every
-other value is a default: Python 3.13 in both, the noble runners, CI's 120 minutes and 7200-second session, no CI
-environment, `production` for CD, Terraform `latest`.
+other value is a default: Python 3.13 in both, the noble runners, CI's 240 minutes and 28800-second session, no CI
+environment, `production` for CD, Terraform `latest`. CI's 240 minutes (decided 2026-12-08) fit the longest module
+test, terraform-aws-actions-runner's, up to 2.5 hours; the role session must outlast the job, within what the tester
+roles allow (12 hours).
 
 - **A module that differs is fixed in the module, not configured here.** A longer test, another Python or region, a
   Terraform version matrix, Google credentials or a separate lint step changes in the module repository (its
@@ -91,7 +93,8 @@ environment, `production` for CD, Terraform `latest`.
   and must before its CI becomes the zero-input caller.
 - A default is the configuration every module runs: change it only as a decision for all of them, with
   `tests/test_module_zero_config.py`, and say in the pull request which release it is under `RELEASING.md`: major,
-  unless no caller relies on the default (every caller passes the input), and the pull request names the callers.
+  unless no caller relies on the default (every caller passes the input) or the change raises a limit (a longer
+  timeout, or a longer role session that every caller's role allows), and the pull request names the callers.
 
 ## Test secrets are an explicit list
 

@@ -75,10 +75,12 @@ jobs:
 ```
 
 The role comes from the repository's name, and everything else is a default: Python 3.13, Terraform `latest`, the
-`["self-hosted", "Linux", "noble"]` runners, 120 minutes, a 7200-second role session in `us-west-1`, no deployment
-environment, and `make lint` and `make test` at the repository's root. A module that needs something else, such as a
-longer test, another Python, a Terraform version matrix, another region or Google credentials, is changed to fit, in
-the module; it isn't configured in its caller or here (see [CLAUDE.md](CLAUDE.md)).
+`["self-hosted", "Linux", "noble"]` runners, 240 minutes, a 28800-second (8-hour) role session in `us-west-1`, no
+deployment environment, and `make lint` and `make test` at the repository's root. The 240 minutes fit the longest
+module test, terraform-aws-actions-runner's, which takes up to 2.5 hours; the role session outlasts the job, and every
+tester role allows 12 hours. A module that needs something else, such as a test longer than that, another Python, a
+Terraform version matrix, another region or Google credentials, is changed to fit, in the module; it isn't configured
+in its caller or here (see [CLAUDE.md](CLAUDE.md)).
 
 **Role:** `role-arn`'s default, `derived`, is the repository's tester role. `terraform-aws-<module>` assumes
 `arn:aws:iam::303467602807:role/<module>-tester`, which aws-control-303467602807 creates for every module
@@ -113,9 +115,9 @@ release (see [CLAUDE.md](CLAUDE.md)).
 | `role-arn` | `derived` | The tester role: `derived` from the repository's name, or an ARN. `""` skips AWS. |
 | `aws-credentials` | `true` | `false` skips the role and the AWS step. |
 | `aws-region` | `us-west-1` | Region of the role's session. |
-| `role-duration-seconds` | `7200` | Duration of the role's session. |
+| `role-duration-seconds` | `28800` | The role's session: 8 hours, longer than the job. Tester roles allow 12. |
 | `role-session-name` | `terraform-ci` | Session name, as CloudTrail records it. |
-| `timeout-minutes` | `120` | Job timeout. |
+| `timeout-minutes` | `240` | Job timeout, 4 hours. |
 | `runs-on` | `'["self-hosted", "Linux", "noble"]'` | Runner labels as JSON: a list, or a string, `'"ubuntu-latest"'`. |
 | `environment` | `""` | Deployment environment of the job. `""` runs it without one. |
 | `python-version` | `"3.13"` | Python for `actions/setup-python`. `""` skips the step. |

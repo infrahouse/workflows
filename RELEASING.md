@@ -124,11 +124,17 @@ release.
   changes. The pull request, which the generated release notes link, names the default, its old value and the callers
   it checked. v1.3.0 changed module CD's `python-version` from `"3.14"` to `"3.13"` this way: its only caller,
   terraform-aws-state-bucket, passes `"3.13"`.
+  Also a raised limit, even one that callers rely on: a longer `timeout-minutes`, or a longer `role-duration-seconds`
+  that every role the callers assume allows (AWS refuses a session longer than the role's maximum session duration).
+  A run that finished within the old limit runs the same, and one that the old limit cut off runs on. The pull request
+  names the limit, its old and new values, the callers it checked and their roles' maximums. v1.4.0 raised module
+  CI's `timeout-minutes` from 120 to 240 and its `role-duration-seconds` from 7200 to 28800 this way: its only caller,
+  terraform-aws-state-bucket, passes neither, and its role, like every module tester role, allows 43200.
 - **Patch**, `v1.N.M+1`: a fix, or Renovate's pin updates, that changes no input. If an updated action changes what
   callers see (for example a newer runner it requires), say so in the release notes.
 - **Major**, `v2.0.0`: anything that can break a caller. A removed or renamed input, a changed default that a caller
-  relies on, a changed meaning, a new required input, more `permissions`, or a renamed workflow file or job, which
-  renames the callers' checks.
+  relies on (a lowered limit included; a raised one is minor, as above), a changed meaning, a new required input, more
+  `permissions`, or a renamed workflow file or job, which renames the callers' checks.
 
 A major release gets its own moving tag, `v2`, promoted and rolled back the same way (`make release-major`, or
 `git push -f origin "${SHA:?}:refs/tags/v2"` by hand). `v1` stays where it is, and callers move to `@v2`

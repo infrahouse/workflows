@@ -10,7 +10,6 @@
 #       branches: [main]
 #   permissions:
 #     contents: read
-#     security-events: write
 #   jobs:
 #     checkov:
 #       uses: infrahouse/workflows/.github/workflows/checkov.yml@v1
@@ -28,9 +27,9 @@ on:  # yamllint disable-line rule:truthy
         type: string
         default: .
 
+# The template also granted security-events: write, which nothing used: no step uploads the SARIF file.
 permissions:
   contents: read
-  security-events: write  # as the template asked; nothing uploads SARIF
 
 jobs:
   checkov:

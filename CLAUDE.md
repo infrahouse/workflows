@@ -55,7 +55,9 @@ make clean              # Remove caches and the fixture's files
   `aws-credentials` switch, and both workflows' defaults, which are the configuration every module runs.
 - `tests/fixtures/terraform-module/`: the fixture module the module CI and CD self-tests run against. Its `ci_env.py`
   checks each step's variables in a job; `tests/test_google_credentials.py` checks the Google credential file. Its
-  `.checkov.yml` and `cliff.toml` are the Checkov and changelog self-tests'.
+  `cliff.toml` is the changelog self-test's.
+- `tests/fixtures/checkov/`: the Checkov self-test's log group, which fails one check that its `.checkov.yml` skips.
+  Nothing initializes it.
 - `tests/fixtures/docs/`: the one-page MkDocs project the docs self-test builds.
 - `tests/fixtures/terraform-root/`: the root configuration the drift self-tests plan, without AWS. Its environments
   `in-sync` and `drifted` share it and differ only in their committed state; `fetches-main`, in sync, fetches `main`
@@ -77,7 +79,11 @@ uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
   tag is annotated (`gh api repos/<owner>/<repo>/git/ref/tags/<tag>`, then `git/tags/<sha>` if its type is `tag`).
 - Don't call another repository's reusable workflow; bring its job in, with its actions pinned (as
   `vulnerability-scanner-public.yml` does with Google's OSV workflow).
-- `make lint` runs the pin check over `.github/`; the `workflow-lint` self-test runs it on every pull request.
+- A composite action's own `uses:` count too: read its `action.yml` at the pinned commit when the action is added or
+  updated, Renovate's monthly pull request included, and pick a release whose steps are pinned by SHA (as
+  `docs.yml` takes `actions/upload-pages-artifact` v4.0.0, not v3, whose upload step was `@v4`).
+- `make lint` runs the pin check over `.github/`; the `workflow-lint` self-test runs it on every pull request. It reads
+  only this repository's files, not the actions' own.
 
 ## Module CI and CD take no settings
 

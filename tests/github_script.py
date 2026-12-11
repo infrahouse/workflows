@@ -54,51 +54,71 @@ OWNER = "infrahouse"
 REPOSITORY = "terraform-aws-a-module"
 
 
-def context(number: Optional[int] = None, payload: Optional[dict] = None) -> dict:
+class GithubScript:
     """
-    The ``context`` of a module repository's run, as github-script gives it.
-
-    :param number: The issue's or pull request's number, for ``context.issue``.
-    :param payload: The event's payload, for ``context.payload``.
-    :return: The context, with ``repo``, ``issue`` and ``payload``.
+    A github-script step's script, run with ``node`` as the action runs it, in a directory that stands for the job's
+    workspace, with the ``context`` of a run in a module repository.
     """
-    return {
-        "repo": {"owner": OWNER, "repo": REPOSITORY},
-        "issue": {"owner": OWNER, "repo": REPOSITORY, "number": number},
-        "payload": payload or {},
-    }
 
+    def __init__(self, script: str, directory: Path, number: Optional[int] = None, payload: Optional[dict] = None):
+        """
+        :param script: The step's ``script``.
+        :param directory: The working directory, as the job's workspace. The harness's files are written beside it.
+        :param number: The issue's or pull request's number, for ``context.issue``.
+        :param payload: The event's payload, for ``context.payload``.
+        """
+        self._script = script
+        self._directory = directory
+        self._context = {
+            "repo": {"owner": OWNER, "repo": REPOSITORY},
+            "issue": {"owner": OWNER, "repo": REPOSITORY, "number": number},
+            "payload": payload or {},
+        }
 
-def run_github_script(
-    script: str,
-    directory: Path,
-    run_context: dict,
-    pull: Optional[dict] = None,
-    comments: Optional[List[dict]] = None,
-) -> dict:
-    """
-    Run a github-script step's script with node, in ``directory``.
+    # --- Public properties ---
 
-    :param script: The step's ``script``.
-    :param directory: The working directory, as the job's workspace. The harness's files are written beside it.
-    :param run_context: The ``context`` (see :func:`context`).
-    :param pull: What ``github.rest.pulls.get`` answers.
-    :param comments: What ``github.rest.issues.listComments`` answers.
-    :return: ``calls`` (each ``{"method", "args"}``, in order), ``outputs`` and ``result``, the script's return value.
-    :raises subprocess.CalledProcessError: If the script throws.
-    """
-    harness = directory.parent / f"{directory.name}-harness.js"
-    harness.write_text(HARNESS, encoding="utf-8")
-    state = directory.parent / f"{directory.name}-state.json"
-    state.write_text(json.dumps({"context": run_context, "pull": pull, "comments": comments or []}), encoding="utf-8")
-    script_file = directory.parent / f"{directory.name}-script.js"
-    script_file.write_text(script, encoding="utf-8")
-    result = directory.parent / f"{directory.name}-result.json"
-    subprocess.run(
-        ["node", str(harness), str(state), str(script_file), str(result)],
-        cwd=directory,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    return json.loads(result.read_text(encoding="utf-8"))
+    @property
+    def context(self) -> dict:
+        """The ``context`` the script gets, with ``repo``, ``issue`` and ``payload``."""
+        return self._context
+
+    # --- Public methods ---
+
+    def run(self, pull: Optional[dict] = None, comments: Optional[List[dict]] = None) -> dict:
+        """
+        Run the script against the fakes.
+
+        :param pull: What ``github.rest.pulls.get`` answers.
+        :param comments: What ``github.rest.issues.listComments`` answers.
+        :return: ``calls`` (each ``{"method", "args"}``, in order), ``outputs`` and ``result``, the script's return
+            value.
+        :raises subprocess.CalledProcessError: If the script throws.
+        """
+        harness = self._beside("harness.js")
+        harness.write_text(HARNESS, encoding="utf-8")
+        state = self._beside("state.json")
+        state.write_text(
+            json.dumps({"context": self._context, "pull": pull, "comments": comments or []}), encoding="utf-8"
+        )
+        script_file = self._beside("script.js")
+        script_file.write_text(self._script, encoding="utf-8")
+        result = self._beside("result.json")
+        subprocess.run(
+            ["node", str(harness), str(state), str(script_file), str(result)],
+            cwd=self._directory,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        return json.loads(result.read_text(encoding="utf-8"))
+
+    # --- Private methods ---
+
+    def _beside(self, name: str) -> Path:
+        """
+        A file of the harness's, beside the working directory, so the script sees none of them.
+
+        :param name: The file's name, after the directory's.
+        :return: The file's path.
+        """
+        return self._directory.parent / f"{self._directory.name}-{name}"

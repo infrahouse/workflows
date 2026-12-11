@@ -481,7 +481,8 @@ Checkov over a module with its `.checkov.yml`, on `ubuntu-latest`: `bridgecrewio
 image, as github-control's `checkov.yml` template ran it by tag. A module without a `.checkov.yml` fails, as it does
 today. The job is named `Checkov`.
 
-**Permissions:** `contents: read`, `security-events: write` (the template's; nothing uploads SARIF).
+**Permissions:** `contents: read`. The template also granted `security-events: write`, which nothing used: no step
+uploads the SARIF file.
 
 **Secrets:** none.
 
@@ -501,7 +502,6 @@ on:  # yamllint disable-line rule:truthy
 
 permissions:
   contents: read
-  security-events: write
 
 jobs:
   checkov:
@@ -703,7 +703,7 @@ tests the commit under review. It uses no AWS role and no secrets.
 | `scanner-public / osv-scan` | The public scanner with today's arguments. |
 | `scanner-public-scan / osv-scan` | The public scanner with `-r ./`: it scans this repository's `requirements.txt`. |
 | `scanner-private / osv-scan` | The private scanner on the self-hosted runners. |
-| `checkov / Checkov` | Checkov on the fixture module in `tests/fixtures/terraform-module`, with its `.checkov.yml`. |
+| `checkov / Checkov` | Checkov on `tests/fixtures/checkov`, which passes only with its `.checkov.yml`. |
 | `docs / Build Documentation` | The documentation build on `tests/fixtures/docs`; on pull requests only. |
 | `release / Changelog` | git-cliff with the fixture module's `cliff.toml`: the commits since the last tag. |
 | `module-templates-skipped` | Checks that docs' deploy, the release, the review and the notification were skipped. |
@@ -764,9 +764,10 @@ environments in sync with their state run, and `drift` is `false`; `drift-with-c
 workflow's step scripts with fakes of the commands they call: the Terraform version, the toolkit's virtualenv at 2.74.0,
 `ih-plan has-changes`, `ih-github config-drift-pr`, the missing variables, and failures.
 
-The module templates' self-tests run Checkov on the fixture module with its `.checkov.yml`, which fails Checkov if
-it is missing, the documentation build on [`tests/fixtures/docs`](tests/fixtures/docs), a one-page MkDocs project,
-and the changelog with the fixture module's `cliff.toml`, github-control's as it renders for a module. What must never
+The module templates' self-tests run Checkov on [`tests/fixtures/checkov`](tests/fixtures/checkov), a log group that
+passes two checks and fails a third, which its `.checkov.yml` skips: the job fails if Checkov doesn't read the file.
+They also run the documentation build on [`tests/fixtures/docs`](tests/fixtures/docs), a one-page MkDocs project, and
+the changelog with the fixture module's `cliff.toml`, github-control's as it renders for a module. What must never
 run here is skipped by the shared workflows' own conditions: docs' deploy (it names the `github-pages` environment,
 which GitHub would create here), the release (it would publish one), the review (it needs a `/review` comment and the
 key) and the notification (it needs a failed run). The `docs` self-test runs on pull requests only, as the deploy job
@@ -798,6 +799,9 @@ make test-fixture
 - Pin a new action to the full SHA of its release tag's commit, resolved in the action's own repository
   (dereference an annotated tag), with the full version in a comment. Once the organization allows only listed
   third-party actions (SEC-46 slice 6), a new action also needs an allowlist entry in github-control.
+- A composite action's own `uses:` count too, and the pin check doesn't see them: read the action's `action.yml` at the
+  pinned commit when it is added or updated, Renovate's monthly pull request included, and take a release that pins
+  its steps by SHA.
 - Add a self-test that calls the new workflow by local path.
 - A test secret for module CI is a new optional entry under `on.workflow_call.secrets` in `terraform-module-ci.yml`,
   mapped by name into the test step's `env` only, with `tests/test_terraform_module_ci.py` and the fixture's

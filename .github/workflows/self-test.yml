@@ -197,14 +197,14 @@ jobs:
   # (it names the github-pages environment, which GitHub would create here), the release, the review and the
   # notification. module-templates-skipped asserts it.
 
-  # Checkov on the fixture module, with its .checkov.yml.
+  # Checkov on its fixture, with the fixture's .checkov.yml: a resource that fails one check, which the configuration
+  # skips, and passes two. Green only if Checkov read the configuration; without it, the failed check fails the job.
   checkov:
     uses: ./.github/workflows/checkov.yml
     permissions:
       contents: read
-      security-events: write  # the called workflow asks for it; nothing uploads SARIF
     with:
-      working-directory: tests/fixtures/terraform-module
+      working-directory: tests/fixtures/checkov
 
   # The documentation build on the fixture MkDocs project, on pull requests only: there the deploy job is skipped by
   # its condition. On main it would run, so this job doesn't.

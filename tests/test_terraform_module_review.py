@@ -19,7 +19,7 @@ from typing import Dict, Mapping
 import pytest
 import yaml
 
-from github_script import context, run_github_script
+from github_script import GithubScript
 
 WORKFLOW = Path(__file__).parent.parent / ".github" / "workflows" / "terraform-module-review.yml"
 JOB = "review"
@@ -76,6 +76,25 @@ class ReviewWorkflow:
 
     # --- Public methods ---
 
+    @staticmethod
+    def outputs(path: Path) -> Dict[str, str]:
+        """
+        The ``name=value`` lines a step wrote to its ``GITHUB_OUTPUT``.
+
+        :param path: The file.
+        :return: The outputs, by name.
+        """
+        return dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines())
+
+    def script(self, name: str) -> str:
+        """
+        A github-script step's script.
+
+        :param name: The step's name.
+        :return: Its ``with.script``.
+        """
+        return self.step(name)["with"]["script"]
+
     def step(self, name: str) -> dict:
         """
         A step of the review job, by name.
@@ -108,57 +127,76 @@ def fixture_workflow() -> ReviewWorkflow:
     return ReviewWorkflow()
 
 
-def outputs(path: Path) -> Dict[str, str]:
+class StandInNpx:
     """
-    The ``name=value`` lines a step wrote to its ``GITHUB_OUTPUT``.
-
-    :param path: The file.
-    :return: The outputs, by name.
-    """
-    return dict(line.split("=", 1) for line in path.read_text(encoding="utf-8").splitlines())
-
-
-def stand_in_npx(directory: Path) -> Path:
-    """
-    A stand-in ``npx`` in ``directory/bin``: it records its arguments and whether ``ANTHROPIC_API_KEY`` is set, and
+    A stand-in ``npx`` in ``<directory>/bin``: it records its arguments and whether ``ANTHROPIC_API_KEY`` is set, and
     prints a JSON result, as ``claude --print --output-format json`` does.
-
-    :param directory: Where ``bin/`` and the record go.
-    :return: The directory to put first on the ``PATH``.
     """
-    bin_directory = directory / "bin"
-    bin_directory.mkdir()
-    npx = bin_directory / "npx"
-    npx.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, os, sys\n"
-        f"with open({str(directory / 'npx.json')!r}, 'w') as record:\n"
-        "    json.dump({'args': sys.argv[1:], 'key': os.environ.get('ANTHROPIC_API_KEY')}, record)\n"
-        "print(json.dumps({'type': 'result', 'result': 'stand-in'}))\n",
-        encoding="utf-8",
-    )
-    npx.chmod(npx.stat().st_mode | stat.S_IXUSR)
-    return bin_directory
+
+    def __init__(self, directory: Path):
+        self._bin_directory = directory / "bin"
+        self._record = directory / "npx.json"
+        self._bin_directory.mkdir()
+        npx = self._bin_directory / "npx"
+        npx.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, sys\n"
+            f"with open({str(self._record)!r}, 'w') as record:\n"
+            "    json.dump({'args': sys.argv[1:], 'key': os.environ.get('ANTHROPIC_API_KEY')}, record)\n"
+            "print(json.dumps({'type': 'result', 'result': 'stand-in'}))\n",
+            encoding="utf-8",
+        )
+        npx.chmod(npx.stat().st_mode | stat.S_IXUSR)
+
+    # --- Public properties ---
+
+    @property
+    def bin_directory(self) -> Path:
+        """The directory to put first on the ``PATH``."""
+        return self._bin_directory
+
+    @property
+    def call(self) -> dict:
+        """The last call: ``args``, and ``key``, the ``ANTHROPIC_API_KEY`` it saw."""
+        return json.loads(self._record.read_text(encoding="utf-8"))
 
 
-def git(*args: str, cwd: Path) -> str:
-    """
-    Run git with a fixed identity.
+class GitRepository:
+    """A git repository in a test's directory, whose commits have a fixed identity."""
 
-    :param args: git's arguments.
-    :param cwd: The repository.
-    :return: git's output.
-    """
-    environment = {
-        "PATH": os.environ["PATH"],
-        "HOME": str(cwd),
-        "GIT_AUTHOR_NAME": "Test",
-        "GIT_AUTHOR_EMAIL": "test@example.invalid",
-        "GIT_COMMITTER_NAME": "Test",
-        "GIT_COMMITTER_EMAIL": "test@example.invalid",
-    }
-    result = subprocess.run(["git", *args], cwd=cwd, env=environment, capture_output=True, text=True, check=True)
-    return result.stdout
+    def __init__(self, path: Path):
+        self._path = path
+        path.mkdir(parents=True, exist_ok=True)
+
+    # --- Public properties ---
+
+    @property
+    def path(self) -> Path:
+        """The repository's working tree."""
+        return self._path
+
+    # --- Public methods ---
+
+    def git(self, *args: str) -> str:
+        """
+        Run git in the repository.
+
+        :param args: git's arguments.
+        :return: git's output.
+        :raises subprocess.CalledProcessError: If git fails.
+        """
+        environment = {
+            "PATH": os.environ["PATH"],
+            "HOME": str(self._path),
+            "GIT_AUTHOR_NAME": "Test",
+            "GIT_AUTHOR_EMAIL": "test@example.invalid",
+            "GIT_COMMITTER_NAME": "Test",
+            "GIT_COMMITTER_EMAIL": "test@example.invalid",
+        }
+        result = subprocess.run(
+            ["git", *args], cwd=self._path, env=environment, capture_output=True, text=True, check=True
+        )
+        return result.stdout
 
 
 @pytest.fixture(name="pull_request_checkout")
@@ -168,22 +206,21 @@ def fixture_pull_request_checkout(tmp_path: Path) -> Path:
     The checkout is on the branch, has fetched nothing else, and has git's default refspec for origin, as the one
     actions/checkout adds: fetching ``main`` updates ``origin/main``.
     """
-    origin = tmp_path / "origin"
-    origin.mkdir()
-    git("init", "-q", "-b", "main", cwd=origin)
-    (origin / "main.tf").write_text('resource "terraform_data" "a" {}\n', encoding="utf-8")
-    git("add", "main.tf", cwd=origin)
-    git("commit", "-q", "-m", "feat: a module", cwd=origin)
-    git("checkout", "-q", "-b", "a-change", cwd=origin)
-    (origin / "outputs.tf").write_text('output "a" {\n  value = terraform_data.a.id\n}\n', encoding="utf-8")
-    git("add", "outputs.tf", cwd=origin)
-    git("commit", "-q", "-m", "feat: an output", cwd=origin)
-    git("checkout", "-q", "main", cwd=origin)
-    checkout = tmp_path / "workspace"
-    git("clone", "-q", "--single-branch", "--branch", "a-change", str(origin), str(checkout), cwd=tmp_path)
-    git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*", cwd=checkout)
-    assert "origin/main" not in git("branch", "-r", cwd=checkout)
-    return checkout
+    origin = GitRepository(tmp_path / "origin")
+    origin.git("init", "-q", "-b", "main")
+    (origin.path / "main.tf").write_text('resource "terraform_data" "a" {}\n', encoding="utf-8")
+    origin.git("add", "main.tf")
+    origin.git("commit", "-q", "-m", "feat: a module")
+    origin.git("checkout", "-q", "-b", "a-change")
+    (origin.path / "outputs.tf").write_text('output "a" {\n  value = terraform_data.a.id\n}\n', encoding="utf-8")
+    origin.git("add", "outputs.tf")
+    origin.git("commit", "-q", "-m", "feat: an output")
+    origin.git("checkout", "-q", "main")
+    checkout = GitRepository(tmp_path / "workspace")
+    checkout.git("clone", "-q", "--single-branch", "--branch", "a-change", str(origin.path), ".")
+    checkout.git("config", "remote.origin.fetch", "+refs/heads/*:refs/remotes/origin/*")
+    assert "origin/main" not in checkout.git("branch", "-r")
+    return checkout.path
 
 
 # --- The interface ---
@@ -252,11 +289,8 @@ def test_review_steps_take_turns(workflow: ReviewWorkflow):
 
 def test_gets_the_pull_requests_refs(workflow: ReviewWorkflow, tmp_path: Path):
     """The head and base refs of the commented pull request."""
-    result = run_github_script(
-        workflow.step(GET_REFS)["with"]["script"],
-        tmp_path,
-        context(PULL_NUMBER),
-        pull={"head": {"ref": "a-change"}, "base": {"ref": "main"}},
+    result = GithubScript(workflow.script(GET_REFS), tmp_path, PULL_NUMBER).run(
+        pull={"head": {"ref": "a-change"}, "base": {"ref": "main"}}
     )
     assert result["calls"] == [
         {
@@ -270,12 +304,7 @@ def test_gets_the_pull_requests_refs(workflow: ReviewWorkflow, tmp_path: Path):
 def test_no_previous_review(workflow: ReviewWorkflow, tmp_path: Path):
     """Without the bot's comment, nothing is written: the first review runs."""
     (tmp_path / PREVIOUS_REVIEW).parent.mkdir(parents=True)
-    result = run_github_script(
-        workflow.step(DOWNLOAD)["with"]["script"],
-        tmp_path,
-        context(PULL_NUMBER),
-        comments=[{"id": 1, "body": "/review"}],
-    )
+    result = GithubScript(workflow.script(DOWNLOAD), tmp_path, PULL_NUMBER).run(comments=[{"id": 1, "body": "/review"}])
     assert result["result"] == {"has_previous": False}
     assert not (tmp_path / PREVIOUS_REVIEW).exists()
 
@@ -284,9 +313,7 @@ def test_posts_a_new_review(workflow: ReviewWorkflow, tmp_path: Path):
     """The first review is a new comment, with the bot's marker."""
     (tmp_path / REVIEW).parent.mkdir(parents=True)
     (tmp_path / REVIEW).write_text("No issues.\n\nThe module looks right.", encoding="utf-8")
-    result = run_github_script(
-        workflow.step(POST)["with"]["script"], tmp_path, context(PULL_NUMBER), comments=[{"id": 1, "body": "/review"}]
-    )
+    result = GithubScript(workflow.script(POST), tmp_path, PULL_NUMBER).run(comments=[{"id": 1, "body": "/review"}])
     assert [call["method"] for call in result["calls"]] == ["issues.listComments", "issues.createComment"]
     assert result["calls"][1]["args"] == {
         "owner": "infrahouse",
@@ -304,7 +331,7 @@ def test_updates_the_previous_review(workflow: ReviewWorkflow, tmp_path: Path):
         {"id": 1, "body": "/review"},
         {"id": 42, "body": f"## 🤖 Terraform Module Review\n\nOld.\n\n{BOT_MARKER}"},
     ]
-    result = run_github_script(workflow.step(POST)["with"]["script"], tmp_path, context(PULL_NUMBER), comments=comments)
+    result = GithubScript(workflow.script(POST), tmp_path, PULL_NUMBER).run(comments=comments)
     assert [call["method"] for call in result["calls"]] == ["issues.listComments", "issues.updateComment"]
     assert result["calls"][1]["args"]["comment_id"] == 42
     assert result["calls"][1]["args"]["body"] == f"## 🤖 Terraform Module Review\n\nFixed.\n\n{BOT_MARKER}"
@@ -314,7 +341,7 @@ def test_truncates_a_long_review(workflow: ReviewWorkflow, tmp_path: Path):
     """A review longer than a comment can hold is cut at 65000 characters."""
     (tmp_path / REVIEW).parent.mkdir(parents=True)
     (tmp_path / REVIEW).write_text("x" * 70000, encoding="utf-8")
-    result = run_github_script(workflow.step(POST)["with"]["script"], tmp_path, context(PULL_NUMBER))
+    result = GithubScript(workflow.script(POST), tmp_path, PULL_NUMBER).run()
     body = result["calls"][1]["args"]["body"]
     assert body == f"## 🤖 Terraform Module Review\n\n{'x' * 65000}\n\n... (truncated)\n\n{BOT_MARKER}"
 
@@ -325,16 +352,13 @@ def test_the_posted_review_is_the_next_previous_review(workflow: ReviewWorkflow,
     first = tmp_path / "first"
     (first / REVIEW).parent.mkdir(parents=True)
     (first / REVIEW).write_text(review, encoding="utf-8")
-    posted = run_github_script(workflow.step(POST)["with"]["script"], first, context(PULL_NUMBER))
+    posted = GithubScript(workflow.script(POST), first, PULL_NUMBER).run()
     body = posted["calls"][1]["args"]["body"]
 
     second = tmp_path / "second"
     (second / PREVIOUS_REVIEW).parent.mkdir(parents=True)
-    result = run_github_script(
-        workflow.step(DOWNLOAD)["with"]["script"],
-        second,
-        context(PULL_NUMBER),
-        comments=[{"id": 1, "body": "/review"}, {"id": 2, "body": body}, {"id": 3, "body": "/review"}],
+    result = GithubScript(workflow.script(DOWNLOAD), second, PULL_NUMBER).run(
+        comments=[{"id": 1, "body": "/review"}, {"id": 2, "body": body}, {"id": 3, "body": "/review"}]
     )
     assert result["result"] == {"has_previous": True}
     assert (second / PREVIOUS_REVIEW).read_text(encoding="utf-8") == review
@@ -353,7 +377,7 @@ def test_check_for_previous_review(workflow: ReviewWorkflow, tmp_path: Path, pre
     output = tmp_path / "output"
     result = workflow.run(CHECK_PREVIOUS, {"GITHUB_OUTPUT": str(output)}, workspace)
     assert result.returncode == 0, result.stderr
-    assert outputs(output) == {"has_previous": "true" if previous else "false"}
+    assert ReviewWorkflow.outputs(output) == {"has_previous": "true" if previous else "false"}
 
 
 def test_the_diff_against_the_base(workflow: ReviewWorkflow, pull_request_checkout: Path):
@@ -377,11 +401,11 @@ def test_runs_claude_code(workflow: ReviewWorkflow, tmp_path: Path, name: str, f
     """Claude Code's command line and prompt, with the key, its output in claude-output.json."""
     workspace = tmp_path / "workspace"
     workspace.mkdir()
-    bin_directory = stand_in_npx(tmp_path)
-    env = {"PATH": f"{bin_directory}:{os.environ['PATH']}", "ANTHROPIC_API_KEY": "not-a-real-key"}
+    npx = StandInNpx(tmp_path)
+    env = {"PATH": f"{npx.bin_directory}:{os.environ['PATH']}", "ANTHROPIC_API_KEY": "not-a-real-key"}
     result = workflow.run(name, env, workspace)
     assert result.returncode == 0, result.stderr
-    record = json.loads((tmp_path / "npx.json").read_text(encoding="utf-8"))
+    record = npx.call
     assert record["args"][: len(CLAUDE_CODE)] == CLAUDE_CODE
     assert len(record["args"]) == len(CLAUDE_CODE) + 1
     prompt = record["args"][-1]
@@ -405,4 +429,4 @@ def test_check_if_review_file_exists(workflow: ReviewWorkflow, tmp_path: Path, e
     output = tmp_path / "output"
     result = workflow.run(CHECK_REVIEW, {"GITHUB_OUTPUT": str(output)}, workspace)
     assert result.returncode == 0, result.stderr
-    assert outputs(output) == {"exists": "true" if exists else "false"}
+    assert ReviewWorkflow.outputs(output) == {"exists": "true" if exists else "false"}

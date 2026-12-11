@@ -3,7 +3,8 @@
 # The file github-control pushes here and pins itself (see CLAUDE.md); the pin check skips it.
 MANAGED_WORKFLOWS ?= .github/workflows/vuln-scanner-pr.yml
 PYTHON_FILES ?= scripts tests/test_check_action_pins.py tests/test_release.py tests/test_terraform_drift.py \
-	tests/test_module_zero_config.py \
+	tests/test_module_zero_config.py tests/github_script.py tests/test_module_templates.py \
+	tests/test_terraform_module_review.py \
 	tests/test_terraform_module_ci.py tests/fixtures/terraform-module/ci_env.py tests/fixtures/terraform-module/tests
 # The drift fixture's environments: the plans of in-sync, fetches-main and version-at-root have no changes,
 # drifted's has.
@@ -30,12 +31,13 @@ lint:  ## yamllint, actionlint, the pin check, black and pylint
 	pylint $(PYTHON_FILES)
 
 .PHONY: test
-test:  ## Test the pin check, the release script, module CI's and CD's steps, and the drift workflow's
+test:  ## Test the pin check, the release script, and the shared workflows' steps (needs node)
 	pytest -v
 
 .PHONY: test-fixture
-test-fixture:  ## Run the fixture module's targets, and plan the drift fixture's environments (needs terraform)
+test-fixture:  ## Run the fixtures' targets: the module's, the docs build, the drift plans (needs terraform)
 	$(MAKE) -C tests/fixtures/terraform-module bootstrap lint test
+	$(MAKE) -C tests/fixtures/docs bootstrap build
 	$(MAKE) -C $(DRIFT_FIXTURE)/in-sync expect-no-changes
 	$(MAKE) -C $(DRIFT_FIXTURE)/drifted expect-changes
 	$(MAKE) -C $(DRIFT_FIXTURE)/fetches-main expect-no-changes
@@ -68,6 +70,7 @@ clean:  ## Remove caches and the fixture's files
 	find . -type d -name __pycache__ -not -path "./.venv/*" -exec rm -rf {} +
 	rm -rf .pytest_cache
 	$(MAKE) -C tests/fixtures/terraform-module clean
+	$(MAKE) -C tests/fixtures/docs clean
 	$(MAKE) -C $(DRIFT_FIXTURE)/in-sync clean
 	$(MAKE) -C $(DRIFT_FIXTURE)/drifted clean
 	$(MAKE) -C $(DRIFT_FIXTURE)/fetches-main clean

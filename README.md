@@ -33,14 +33,21 @@ The design is "Design: pinning GitHub Actions in one place (SEC-46 slice 6)", at
 | [`terraform-drift.yml`](#terraform-driftyml) | the service repositories' `terraform-drift.yml` |
 | [`vulnerability-scanner-public.yml`](#vulnerability-scanner-publicyml) | `vuln-scanner-pr-public.yml` |
 | [`vulnerability-scanner-private.yml`](#vulnerability-scanner-privateyml) | `vuln-scanner-pr-private.yml` |
+| [`checkov.yml`](#checkovyml) | a module's `checkov.yml` |
+| [`docs.yml`](#docsyml) | a module's `docs.yml` |
+| [`release.yml`](#releaseyml) | a module's `release.yml` |
+| [`terraform-module-review.yml`](#terraform-module-reviewyml) | a module's `terraform-review.yml` |
+| [`notify-on-failure.yml`](#notify-on-failureyml) | a module's `notify-on-failure.yml` |
 
 The two scanners replace the templates of the same names in github-control's `modules/plain-repo/files/`. The drift
 workflow replaces github-control's `modules/service-repo/templates/terraform-drift.yml`, and is the one drift workflow
-of the `terraform_aws` repositories, which have none today (IH-217).
+of the `terraform_aws` repositories, which have none today (IH-217). The five module workflows replace the templates
+of the same names in `modules/plain-repo/files/` (the review's is `terraform-review.yml`).
 
-Only module CI reads secrets: an explicit list of optional ones, each given to the steps that need it by name. A caller
-passes them with `secrets: inherit`. A caller must grant at least the permissions a workflow lists; the workflow can't
-use more than the caller grants. Concurrency stays in the caller.
+Only module CI and the review read secrets: each an explicit list of optional ones, given to the steps that need it by
+name. Module CI's caller passes them with `secrets: inherit`; the review's caller passes its one secret by name. A
+caller must grant at least the permissions a workflow lists; the workflow can't use more than the caller grants.
+Concurrency stays in the caller.
 
 A job in a called workflow reports its check as `<caller job> / <called job>`, for example
 `terraform / Terraform Test`. A repository's required checks change when it starts calling a shared workflow.
@@ -468,6 +475,212 @@ jobs:
 
 The check is `vulnerability-check / osv-scan`; today's private check is `vulnerability-check`.
 
+### `checkov.yml`
+
+Checkov over a module with its `.checkov.yml`, on `ubuntu-latest`: `bridgecrewio/checkov-action`, which runs Checkov's
+image, as github-control's `checkov.yml` template ran it by tag. A module without a `.checkov.yml` fails, as it does
+today. The job is named `Checkov`.
+
+**Permissions:** `contents: read`, `security-events: write` (the template's; nothing uploads SARIF).
+
+**Secrets:** none.
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `working-directory` | `.` | The module's directory, with its `.checkov.yml`. A module's caller keeps the default. |
+
+A module repository's `.github/workflows/checkov.yml`:
+
+```yaml
+---
+name: Checkov Scan
+
+on:  # yamllint disable-line rule:truthy
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  checkov:
+    uses: infrahouse/workflows/.github/workflows/checkov.yml@v1
+```
+
+The check is `checkov / Checkov`; the template's was `checkov`. Neither is required.
+
+### `docs.yml`
+
+Builds a module's MkDocs site and deploys it to GitHub Pages, as github-control's `docs.yml` template did, in two
+jobs: `Build Documentation` (Python 3.14, `make bootstrap`, `mkdocs build --strict`, the Pages artifact of `site/`) and
+`Deploy to GitHub Pages`, in the `github-pages` environment. The deploy job never runs on a pull request.
+
+**Permissions:** the build job `contents: read`, the deploy job `pages: write` and `id-token: write`; a caller grants
+all three.
+
+**Secrets:** none.
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `working-directory` | `.` | The directory with the `Makefile`, `mkdocs.yml` and `docs/`. A module's caller keeps it. |
+
+A module repository's `.github/workflows/docs.yml`, which keeps the template's triggers and its one deployment at a
+time:
+
+```yaml
+---
+name: 'Deploy Documentation'
+
+on:  # yamllint disable-line rule:truthy
+  push:
+    branches:
+      - main
+    paths:
+      - 'docs/**'
+      - 'mkdocs.yml'
+      - '.github/workflows/docs.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  docs:
+    uses: infrahouse/workflows/.github/workflows/docs.yml@v1
+```
+
+### `release.yml`
+
+Creates a module's GitHub release when a tag is pushed, with the tag's changelog from git-cliff and the repository's
+`cliff.toml`, as github-control's `release.yml` template did in one job with `contents: write`. Here two jobs:
+`Changelog`, with `contents: read`, runs git-cliff (`--current --strip header`); `Create Release`, with
+`contents: write`, runs `softprops/action-gh-release` with that changelog as the body, as the latest release, on a tag
+only.
+
+Off a tag, as in the self-test, the changelog is the commits since the last tag (`--unreleased`: `--current` fails
+without a tag at `HEAD`), and no release is created.
+
+**Permissions:** the changelog job `contents: read`, the release job `contents: write`; a caller grants
+`contents: write`.
+
+**Secrets:** none; both jobs use their own `GITHUB_TOKEN`.
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `working-directory` | `.` | The directory with `cliff.toml`. A module's caller keeps the default. |
+
+A module repository's `.github/workflows/release.yml`:
+
+```yaml
+---
+name: Release
+
+on:  # yamllint disable-line rule:truthy
+  push:
+    tags:
+      - 'v[0-9]*'
+      - '[0-9]*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    uses: infrahouse/workflows/.github/workflows/release.yml@v1
+```
+
+### `terraform-module-review.yml`
+
+A Claude Code review of a module's pull request. On a `/review` comment by the repository's owner, a member or a
+collaborator, it runs the module's `terraform-module-reviewer` agent (`npx @anthropic-ai/claude-code`, model `opus`)
+over the pull request's diff, and posts the review as one comment; the next `/review` updates it with a follow-up
+review of what was fixed, what is still there and what is new. On any other comment or event the job is skipped. The
+job is named `Terraform Module Review`, with 20 minutes.
+
+The steps are github-control's `terraform-review.yml` template's, but the pull request's base ref reaches the shell
+through `env`, and the checkout doesn't keep the job's token in git's config, where Claude Code could read it.
+
+**Permissions:** `contents: read`, `pull-requests: write`.
+
+**Secrets:**
+
+| Secret | Required | Description |
+| --- | --- | --- |
+| `ANTHROPIC_API_KEY` | no | The key Claude Code reviews with. github-control gives it to every module repository. |
+
+No inputs. A module repository's `.github/workflows/terraform-review.yml`, which keeps the template's concurrency (a new
+comment on the pull request cancels a review in progress) and passes the one secret by name:
+
+```yaml
+---
+name: Terraform Module Review
+
+on:  # yamllint disable-line rule:truthy
+  issue_comment:
+    types: [created]
+
+concurrency:
+  group: terraform-review-${{ github.event.issue.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  review:
+    uses: infrahouse/workflows/.github/workflows/terraform-module-review.yml@v1
+    secrets:
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+```
+
+### `notify-on-failure.yml`
+
+Comments on each pull request of a failed workflow run, with the workflow's name and a link to the run, as
+github-control's `notify-on-failure.yml` template did. The job, named `Notify`, runs only for a failed run whose event
+is `pull_request`, and is skipped otherwise.
+
+**Permissions:** `pull-requests: write`.
+
+**Secrets:** none. No inputs.
+
+A module repository's `.github/workflows/notify-on-failure.yml`. A `workflow_run` trigger names workflows of the
+caller's own repository, so the caller keeps the template's list; the module callers keep these names:
+
+```yaml
+---
+name: Notify on CI Failure
+
+on:  # yamllint disable-line rule:truthy
+  workflow_run:
+    workflows:
+      - "Checkov Scan"
+      - "Deploy Documentation"
+      - "OSV-Scanner PR Scan"
+      - "Release"
+      - "Terraform CI"
+      - "Terraform CD"
+      - "Terraform-CI"
+      - "Terraform-CD"
+      - "Terraform Module Review"
+    types:
+      - completed
+
+permissions:
+  pull-requests: write
+
+jobs:
+  notify:
+    uses: infrahouse/workflows/.github/workflows/notify-on-failure.yml@v1
+```
+
 ## Self-tests
 
 [`.github/workflows/self-test.yml`](.github/workflows/self-test.yml) runs on every pull request, Renovate's
@@ -490,6 +703,10 @@ tests the commit under review. It uses no AWS role and no secrets.
 | `scanner-public / osv-scan` | The public scanner with today's arguments. |
 | `scanner-public-scan / osv-scan` | The public scanner with `-r ./`: it scans this repository's `requirements.txt`. |
 | `scanner-private / osv-scan` | The private scanner on the self-hosted runners. |
+| `checkov / Checkov` | Checkov on the fixture module in `tests/fixtures/terraform-module`, with its `.checkov.yml`. |
+| `docs / Build Documentation` | The documentation build on `tests/fixtures/docs`; on pull requests only. |
+| `release / Changelog` | git-cliff with the fixture module's `cliff.toml`: the commits since the last tag. |
+| `module-templates-skipped` | Checks that docs' deploy, the release, the review and the notification were skipped. |
 | `workflow-lint` | `make lint test`: yamllint, actionlint, the pin check, black, pylint, pytest. |
 
 The module CI jobs check each step's variables: the fixture's targets run
@@ -547,6 +764,21 @@ environments in sync with their state run, and `drift` is `false`; `drift-with-c
 workflow's step scripts with fakes of the commands they call: the Terraform version, the toolkit's virtualenv at 2.74.0,
 `ih-plan has-changes`, `ih-github config-drift-pr`, the missing variables, and failures.
 
+The module templates' self-tests run Checkov on the fixture module with its `.checkov.yml`, which fails Checkov if
+it is missing, the documentation build on [`tests/fixtures/docs`](tests/fixtures/docs), a one-page MkDocs project,
+and the changelog with the fixture module's `cliff.toml`, github-control's as it renders for a module. What must never
+run here is skipped by the shared workflows' own conditions: docs' deploy (it names the `github-pages` environment,
+which GitHub would create here), the release (it would publish one), the review (it needs a `/review` comment and the
+key) and the notification (it needs a failed run). The `docs` self-test runs on pull requests only, as the deploy job
+would run on `main`, and no self-test runs on a tag. `module-templates-skipped` reads the run's jobs and fails unless
+each of those four is there and skipped. [`tests/test_module_templates.py`](tests/test_module_templates.py), in
+`workflow-lint`, checks the five workflows' inputs, permissions and conditions, that each caller above grants what its
+workflow asks for, the notification's script with `node` against fakes of the GitHub API, and the assertion's step
+with a stand-in `gh`. [`tests/test_terraform_module_review.py`](tests/test_terraform_module_review.py) runs the
+review's steps from the workflow file: its github-script steps against the same fakes (the previous review read back
+from the comment the last review posted, the comment updated or created, a long review truncated), and its shell steps
+with a real git repository and a stand-in `npx` (the diff, the first review and the follow-up).
+
 The pin check, [`scripts/check_action_pins.py`](scripts/check_action_pins.py), runs over `.github/` and fails on any
 `uses:` that isn't local (`./...`, without `..`) or a full commit SHA with a `# vX.Y.Z` comment. It skips
 `.github/workflows/vuln-scanner-pr.yml`, which github-control pushes here and pins itself.
@@ -559,7 +791,7 @@ make lint test
 make test-fixture
 ```
 
-`make lint` needs `actionlint`; `make test-fixture` needs `terraform`.
+`make lint` needs `actionlint` and `make test` `node`; `make test-fixture` needs `terraform`.
 
 ## Adding a workflow, an action or a secret
 

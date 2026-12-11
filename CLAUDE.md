@@ -42,6 +42,11 @@ make clean              # Remove caches and the fixture's files
   `tests/test_terraform_drift.py`.
 - `.github/workflows/vulnerability-scanner-public.yml`, `vulnerability-scanner-private.yml`: the OSV scanner for public
   repositories, and `ih-github scan` on the self-hosted runners for private ones.
+- `.github/workflows/checkov.yml`, `docs.yml`, `release.yml`, `terraform-module-review.yml`, `notify-on-failure.yml`:
+  the module templates' workflows, which github-control's templates call (SEC-46 slice 6). docs' deploy, the release,
+  the review and the notification never run in the self-tests: their own conditions skip them, and
+  `module-templates-skipped` asserts it. Their tests are in `tests/test_module_templates.py` and, for the review's
+  steps, `tests/test_terraform_module_review.py`; both run github-script steps with `node` (`tests/github_script.py`).
 - `.github/workflows/self-test.yml`: the self-tests.
 - `scripts/check_action_pins.py`: the pin check; its tests are in `tests/test_check_action_pins.py`.
 - `scripts/release.py`: the `make release-*` targets' promotion; its tests are in `tests/test_release.py`.
@@ -49,7 +54,9 @@ make clean              # Remove caches and the fixture's files
 - `tests/test_module_zero_config.py`: module CI's and CD's role derivation, run for several repository names, the
   `aws-credentials` switch, and both workflows' defaults, which are the configuration every module runs.
 - `tests/fixtures/terraform-module/`: the fixture module the module CI and CD self-tests run against. Its `ci_env.py`
-  checks each step's variables in a job; `tests/test_google_credentials.py` checks the Google credential file.
+  checks each step's variables in a job; `tests/test_google_credentials.py` checks the Google credential file. Its
+  `.checkov.yml` and `cliff.toml` are the Checkov and changelog self-tests'.
+- `tests/fixtures/docs/`: the one-page MkDocs project the docs self-test builds.
 - `tests/fixtures/terraform-root/`: the root configuration the drift self-tests plan, without AWS. Its environments
   `in-sync` and `drifted` share it and differ only in their committed state; `fetches-main`, in sync, fetches `main`
   from origin in its `make plan`, and checks that git has the checkout's token; `version-at-root`, in sync, has no

@@ -192,6 +192,83 @@ jobs:
       contents: read
       pull-requests: write
 
+  # The workflows of the module templates (checkov, docs, release, the review and the notification), as module
+  # repositories call them. What must never run here is skipped by the shared workflows' own conditions: docs' deploy
+  # (it names the github-pages environment, which GitHub would create here), the release, the review and the
+  # notification. module-templates-skipped asserts it.
+
+  # Checkov on the fixture module, with its .checkov.yml.
+  checkov:
+    uses: ./.github/workflows/checkov.yml
+    permissions:
+      contents: read
+      security-events: write  # the called workflow asks for it; nothing uploads SARIF
+    with:
+      working-directory: tests/fixtures/terraform-module
+
+  # The documentation build on the fixture MkDocs project, on pull requests only: there the deploy job is skipped by
+  # its condition. On main it would run, so this job doesn't.
+  docs:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/docs.yml
+    permissions:
+      contents: read
+      pages: write  # the deploy job asks for it; it is skipped on a pull request
+      id-token: write  # the deploy job asks for it; it is skipped on a pull request
+    with:
+      working-directory: tests/fixtures/docs
+
+  # The changelog of the commits since the last tag, with the fixture module's cliff.toml. The release job runs on a
+  # tag only, and no self-test runs on one: its write token is never given here, and the changelog job reads only.
+  release:
+    uses: ./.github/workflows/release.yml
+    permissions:
+      contents: write  # the release job asks for it; it is skipped
+    with:
+      working-directory: tests/fixtures/terraform-module
+
+  # The review, on an event that isn't a `/review` comment: skipped by its condition. No secret is passed.
+  review:
+    uses: ./.github/workflows/terraform-module-review.yml
+    permissions:
+      contents: read
+      pull-requests: write  # the called job asks for it; it is skipped
+
+  # The notification, on an event that isn't a failed pull request's workflow run: skipped by its condition.
+  notify:
+    uses: ./.github/workflows/notify-on-failure.yml
+    permissions:
+      pull-requests: write  # the called job asks for it; it is skipped
+
+  # A called job skipped by its own condition reports "<caller job> / <its name>" with the conclusion "skipped". This
+  # job reads them from this run attempt's jobs: each must be there, and skipped.
+  module-templates-skipped:
+    if: always() && github.event_name == 'pull_request'
+    needs: [docs, release, review, notify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Check that the jobs that must not run here were skipped
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs
+          EXPECTED: |-
+            docs / Deploy to GitHub Pages
+            release / Create Release
+            review / Terraform Module Review
+            notify / Notify
+        run: |
+          gh api --paginate "$JOBS" --jq '.jobs[] | "\(.name)\t\(.conclusion)"' > "$RUNNER_TEMP/jobs.tsv"
+          status=0
+          while IFS= read -r name; do
+            conclusion=$(awk -F '\t' -v name="$name" '$1 == name {print $2}' "$RUNNER_TEMP/jobs.tsv")
+            echo "$name: '$conclusion', expected 'skipped'"
+            [ "$conclusion" = skipped ] || status=1
+          done <<< "$EXPECTED"
+          exit "$status"
+
   # yamllint, actionlint, the pin check and its tests: `make lint test`, as on a workstation.
   workflow-lint:
     runs-on: ubuntu-latest

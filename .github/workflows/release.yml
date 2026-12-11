@@ -1,0 +1,74 @@
+---
+# A GitHub release for a module's tag, with the tag's changelog from git-cliff.
+#
+# It replaces github-control's release.yml template, one job with `contents: write` that ran git-cliff and
+# softprops/action-gh-release by tag. Here the changelog job reads only, and the write token goes only to the job that
+# creates the release, on a tag. A module repository calls it from .github/workflows/release.yml:
+#
+#   on:  # yamllint disable-line rule:truthy
+#     push:
+#       tags:
+#         - 'v[0-9]*'
+#         - '[0-9]*'
+#   permissions:
+#     contents: write
+#   jobs:
+#     release:
+#       uses: infrahouse/workflows/.github/workflows/release.yml@v1
+#
+# Off a tag, as in the self-test on a pull request, the changelog is the commits since the last tag (git-cliff's
+# --unreleased: --current fails without a tag at HEAD), and no release is created.
+name: Release
+
+on:  # yamllint disable-line rule:truthy
+  workflow_call:
+    inputs:
+      working-directory:
+        description: >-
+          The directory with cliff.toml, relative to the repository's root. The self-test's fixture needs it; a module
+          repository keeps the default.
+        type: string
+        default: .
+
+permissions:
+  contents: read
+
+jobs:
+  changelog:
+    name: Changelog
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      content: ${{ steps.git-cliff.outputs.content }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          fetch-depth: 0  # Fetch all history and tags for changelog generation
+          persist-credentials: false
+
+      - name: Generate changelog for this release
+        id: git-cliff
+        uses: orhun/git-cliff-action@a9a95522b26fe6403f7bb24031f21fb573d0f5ff  # v4.9.1
+        with:
+          config: ${{ inputs.working-directory }}/cliff.toml
+          args: ${{ github.ref_type == 'tag' && '--current' || '--unreleased' }} --strip header
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  release:
+    name: Create Release
+    needs: changelog
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65  # v2.6.2
+        with:
+          body: ${{ needs.changelog.outputs.content }}
+          make_latest: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

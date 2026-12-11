@@ -1,0 +1,6 @@
+---
+# The fixture MkDocs project the docs self-test builds with docs.yml, as a module repository's mkdocs.yml.
+site_name: Self-test documentation
+site_description: The fixture of infrahouse/workflows' docs.yml
+nav:
+  - Home: index.md

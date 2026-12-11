@@ -1,0 +1,10 @@
+---
+# The fixture module's Checkov configuration, shaped as a module repository's .checkov.yml. The checkov self-test
+# scans the fixture with it.
+framework:
+  - terraform
+skip-check:
+  - CKV_TF_1  # Module source version pinning - handled by Renovate
+  - CKV_TF_2  # Module source version pinning - handled by Renovate
+compact: true
+quiet: false

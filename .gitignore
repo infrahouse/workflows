@@ -5,3 +5,5 @@ __pycache__/
 .terraform.lock.hcl
 tf.plan
 .terraform.tfstate.lock.info
+# The docs fixture's built site (make test-fixture)
+site/

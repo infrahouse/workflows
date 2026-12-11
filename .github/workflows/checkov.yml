@@ -1,0 +1,47 @@
+---
+# Checkov over a Terraform module, with the module's own .checkov.yml.
+#
+# It replaces github-control's checkov.yml template, which ran the same job in every module repository with
+# bridgecrewio/checkov-action@v12 and actions/checkout@v4 by tag. A module repository calls it from
+# .github/workflows/checkov.yml:
+#
+#   on:  # yamllint disable-line rule:truthy
+#     pull_request:
+#       branches: [main]
+#   permissions:
+#     contents: read
+#     security-events: write
+#   jobs:
+#     checkov:
+#       uses: infrahouse/workflows/.github/workflows/checkov.yml@v1
+#
+# The check is named "checkov / Checkov". A module without a .checkov.yml fails, as it does today.
+name: Checkov
+
+on:  # yamllint disable-line rule:truthy
+  workflow_call:
+    inputs:
+      working-directory:
+        description: >-
+          The module's directory, relative to the repository's root: Checkov scans it, with its .checkov.yml.
+          The self-test's fixture module needs it; a module repository keeps the default.
+        type: string
+        default: .
+
+permissions:
+  contents: read
+  security-events: write  # as the template asked; nothing uploads SARIF
+
+jobs:
+  checkov:
+    name: Checkov
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+
+      - uses: bridgecrewio/checkov-action@fbad74212186c2f7e34d7c9ca11520926da12d14  # v12.3150.0
+        with:
+          directory: ${{ inputs.working-directory }}
+          config_file: ${{ inputs.working-directory }}/.checkov.yml

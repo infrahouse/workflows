@@ -1,0 +1,11 @@
+---
+# The Checkov self-test's configuration, shaped as a module repository's .checkov.yml, plus one skipped check: main.tf
+# fails CKV_AWS_158, so the self-test passes only if Checkov reads this file.
+framework:
+  - terraform
+skip-check:
+  - CKV_TF_1  # Module source version pinning - handled by Renovate
+  - CKV_TF_2  # Module source version pinning - handled by Renovate
+  - CKV_AWS_158  # The fixture's log group has no KMS key, on purpose: see main.tf
+compact: true
+quiet: false

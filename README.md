@@ -38,16 +38,21 @@ The design is "Design: pinning GitHub Actions in one place (SEC-46 slice 6)", at
 | [`release.yml`](#releaseyml) | a module's `release.yml` |
 | [`terraform-module-review.yml`](#terraform-module-reviewyml) | a module's `terraform-review.yml` |
 | [`notify-on-failure.yml`](#notify-on-failureyml) | a module's `notify-on-failure.yml` |
+| [`secrets-scanner.yml`](#secrets-scanneryml) | the service repositories' `secrets-scanner.yml` |
+| [`vulnerability-scanner-service.yml`](#vulnerability-scanner-serviceyml) | the service repositories' `vuln-scanner-pr.yml` |
+| [`slack-notify-failure.yml`](#slack-notify-failureyml) | the drift wrapper's `notify_on_failure` job |
 
 The two scanners replace the templates of the same names in github-control's `modules/plain-repo/files/`. The drift
 workflow replaces github-control's `modules/service-repo/templates/terraform-drift.yml`, and is the one drift workflow
 of the `terraform_aws` repositories, which have none today (IH-217). The five module workflows replace the templates
-of the same names in `modules/plain-repo/files/` (the review's is `terraform-review.yml`).
+of the same names in `modules/plain-repo/files/` (the review's is `terraform-review.yml`). The last three replace
+the service repositories' templates in `modules/service-repo/templates/`: `secrets-scanner.yml`,
+`vuln-scanner-pr.yml`, and the drift wrapper's Slack job.
 
-Only module CI and the review read secrets: each an explicit list of optional ones, given to the steps that need it by
-name. Module CI's caller passes them with `secrets: inherit`; the review's caller passes its one secret by name. A
-caller must grant at least the permissions a workflow lists; the workflow can't use more than the caller grants.
-Concurrency stays in the caller.
+Only module CI, the review and the Slack notification read secrets: each an explicit list of optional ones, given to
+the steps that need it by name. Module CI's caller passes them with `secrets: inherit`; the review's and the
+notification's callers pass their one secret by name. A caller must grant at least the permissions a workflow lists;
+the workflow can't use more than the caller grants. Concurrency stays in the caller.
 
 A job in a called workflow reports its check as `<caller job> / <called job>`, for example
 `terraform / Terraform Test`. A repository's required checks change when it starts calling a shared workflow.
@@ -475,6 +480,82 @@ jobs:
 
 The check is `vulnerability-check / osv-scan`; today's private check is `vulnerability-check`.
 
+### `secrets-scanner.yml`
+
+TruffleHog over a pull request's commits, from the default branch to `HEAD`, reporting verified secrets only, on the
+self-hosted noble runners: github-control's service-repo `secrets-scanner.yml` template, the same job. The template ran
+the action at v3.95.8 with the CLI image `latest`; here the action is v3.100.1, today's `latest`, and the image is
+that release's, by digest. A test fails when the action's pin and the image's version differ, so Renovate's update of
+the action waits until the image moves too. On a push to the default branch the base and the head are one commit, and
+TruffleHog fails: call it on pull requests and merge groups. The job is named `TruffleHog`.
+
+**Permissions:** `contents: read`.
+
+**Secrets:** none. No inputs.
+
+A service repository's `.github/workflows/secrets-scanner.yml`:
+
+```yaml
+---
+name: Leaked Secrets Scan
+
+on:  # yamllint disable-line rule:truthy
+  pull_request:
+  merge_group:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  secrets-scan:
+    uses: infrahouse/workflows/.github/workflows/secrets-scanner.yml@v1
+```
+
+The check is `secrets-scan / TruffleHog`; the template's is `TruffleHog`.
+
+### `vulnerability-scanner-service.yml`
+
+The service repositories' scanner, github-control's service-repo `vuln-scanner-pr.yml` template: two jobs on the
+self-hosted noble runners. `osv-scan` runs `ih-github scan`, which runs osv-scanner and, on a pull request, comments
+the vulnerabilities it finds. `sast` runs `semgrep scan --error`, through `ih-github run` on a pull request, which posts
+its output as a comment and updates it on the next run. In a merge group both run without commenting. It differs from
+the private scanner in its tools, so it doesn't replace it.
+
+The template installed `infrahouse-toolkit ~= 2.59` and `semgrep ~= 1.163` from the repository's `requirements.txt`,
+so the newest 2.x and 1.x. Here they are pinned to today's, infrahouse-toolkit 2.74.0 (the drift workflow's) and
+semgrep 1.189.0, and each job installs its own in a virtualenv under `RUNNER_TEMP`: the runners are reused, and their
+tool cache is shared. osv-scanner is the template's v2.2.4 release binary, checked against the SHA-256 its release
+lists, also under `RUNNER_TEMP`.
+
+**Permissions:** `contents: read`, `pull-requests: write`.
+
+**Secrets:** none; it uses the job's `GITHUB_TOKEN`. No inputs.
+
+A service repository's `.github/workflows/vuln-scanner-pr.yml`:
+
+```yaml
+---
+name: OSV-Scanner PR Scan
+
+on:  # yamllint disable-line rule:truthy
+  pull_request:
+    branches: [main]
+  merge_group:
+    branches: [main]
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  vulnerability-check:
+    uses: infrahouse/workflows/.github/workflows/vulnerability-scanner-service.yml@v1
+```
+
+The checks are `vulnerability-check / osv-scan` and `vulnerability-check / sast`; the template's are
+`vulnerability-check` and `sast-check`.
+
 ### `checkov.yml`
 
 Checkov over a module with its `.checkov.yml`, on `ubuntu-latest`: `bridgecrewio/checkov-action`, which runs Checkov's
@@ -681,6 +762,39 @@ jobs:
     uses: infrahouse/workflows/.github/workflows/notify-on-failure.yml@v1
 ```
 
+### `slack-notify-failure.yml`
+
+A Slack message that a workflow run failed, with the workflow's name, the repository and a link to the run, posted by
+`slackapi/slack-github-action` (v2.1.1, `chat.postMessage`) on the self-hosted noble runners. It is the
+`notify_on_failure` job of github-control's drift wrapper template (the service repositories), whose message named
+"Terraform Drift Detection"; here it names the caller's workflow (`github.workflow`). The caller decides when it runs,
+with `needs` and `if`. The job is named `Post to Slack`.
+
+**Permissions:** none; it uses no GitHub token.
+
+**Secrets:** `SLACK_BOT_TOKEN`, optional: the Slack app's bot token, with `chat:write`. It goes to the post step only.
+Without it, or without a channel, Slack refuses the post and the job fails, as the template's job does.
+
+| Input | Type | Default | Description |
+| --- | --- | --- | --- |
+| `channel` | string | required | The Slack channel to post in, its ID or name. |
+
+The job in a service repository's drift wrapper, after its `config-drift-check` job:
+
+```yaml
+notify_on_failure:
+  name: "Notify #infra slack on failure"
+  needs: ["config-drift-check"]
+  if: ${{ failure() }}
+  uses: infrahouse/workflows/.github/workflows/slack-notify-failure.yml@v1
+  with:
+    channel: ${{ vars.INFRA_NOTIFICATION_CHANNEL }}
+  secrets:
+    SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+```
+
+The check is `Notify #infra slack on failure / Post to Slack`; the template's is `Notify #infra slack on failure`.
+
 ## Self-tests
 
 [`.github/workflows/self-test.yml`](.github/workflows/self-test.yml) runs on every pull request, Renovate's
@@ -703,6 +817,10 @@ tests the commit under review. It uses no AWS role and no secrets.
 | `scanner-public / osv-scan` | The public scanner with today's arguments. |
 | `scanner-public-scan / osv-scan` | The public scanner with `-r ./`: it scans this repository's `requirements.txt`. |
 | `scanner-private / osv-scan` | The private scanner on the self-hosted runners. |
+| `scanner-service / osv-scan` | The service scanner's `ih-github scan`, with its own toolkit and osv-scanner. |
+| `scanner-service / sast` | `semgrep scan --error` over this repository, through `ih-github run` on a pull request. |
+| `secrets-scan / TruffleHog` | TruffleHog over the pull request's commits, with the pinned image; on pull requests only. |
+| `slack-notify` | Skipped: GitHub loads the Slack notification, which never runs here. |
 | `checkov / Checkov` | Checkov on `tests/fixtures/checkov`, which passes only with its `.checkov.yml`. |
 | `docs / Build Documentation` | The documentation build on `tests/fixtures/docs`; on pull requests only. |
 | `release / Changelog` | git-cliff with the fixture module's `cliff.toml`: the commits since the last tag. |
@@ -779,6 +897,17 @@ with a stand-in `gh`. [`tests/test_terraform_module_review.py`](tests/test_terra
 review's steps from the workflow file: its github-script steps against the same fakes (the previous review read back
 from the comment the last review posted, the comment updated or created, a long review truncated), and its shell steps
 with a real git repository and a stand-in `npx` (the diff, the first review and the follow-up).
+
+The service repositories' workflows run on this repository. `scanner-service` installs its own infrahouse-toolkit,
+semgrep and osv-scanner and runs both jobs; on a pull request, `ih-github run` posts semgrep's output as a comment,
+which the next run updates. `secrets-scan` runs TruffleHog over the pull request's commits; on `main` the base and the
+head are one commit, which TruffleHog refuses, so it runs on pull requests only. The Slack notification can't post
+here, as there is no token: `slack-notify` calls it with `if: github.repository != 'infrahouse/workflows'`, so GitHub
+loads the workflow, its input and its secret on every run, and its job never runs.
+[`tests/test_service_workflows.py`](tests/test_service_workflows.py), in `workflow-lint`, checks the three workflows'
+inputs, secrets, runners and permissions, that the TruffleHog image is the action's own release, the scanners' step
+scripts with stand-ins for `ih-github` and `semgrep`, the Slack payload as the action reads it, and that the token
+goes to the post step only.
 
 The pin check, [`scripts/check_action_pins.py`](scripts/check_action_pins.py), runs over `.github/` and fails on any
 `uses:` that isn't local (`./...`, without `..`) or a full commit SHA with a `# vX.Y.Z` comment. It skips

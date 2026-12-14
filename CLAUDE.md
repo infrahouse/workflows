@@ -42,6 +42,11 @@ make clean              # Remove caches and the fixture's files
   `tests/test_terraform_drift.py`.
 - `.github/workflows/vulnerability-scanner-public.yml`, `vulnerability-scanner-private.yml`: the OSV scanner for public
   repositories, and `ih-github scan` on the self-hosted runners for private ones.
+- `.github/workflows/secrets-scanner.yml`, `vulnerability-scanner-service.yml`, `slack-notify-failure.yml`: the
+  service repositories' workflows (TruffleHog; `ih-github scan` and semgrep; the drift wrapper's Slack job), which
+  github-control's service templates call. TruffleHog's image is pinned by digest with the action's version, and its
+  test fails until both move. The Slack notification never runs in the self-tests (`slack-notify`'s condition: no
+  token here). Their tests are in `tests/test_service_workflows.py`.
 - `.github/workflows/checkov.yml`, `docs.yml`, `release.yml`, `terraform-module-review.yml`, `notify-on-failure.yml`:
   the module templates' workflows, which github-control's templates call (SEC-46 slice 6). docs' deploy, the release,
   the review and the notification never run in the self-tests: their own conditions skip them, and

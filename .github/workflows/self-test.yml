@@ -192,6 +192,32 @@ jobs:
       contents: read
       pull-requests: write
 
+  # The service repositories' scanner, on the self-hosted runners: its own toolkit, semgrep and osv-scanner, then
+  # `ih-github scan` and `semgrep scan --error` over this repository. On a pull request, `ih-github run` posts semgrep's
+  # output as a comment, which the next run updates.
+  scanner-service:
+    uses: ./.github/workflows/vulnerability-scanner-service.yml
+    permissions:
+      contents: read
+      pull-requests: write
+
+  # TruffleHog over the pull request's commits, with the pinned image, on pull requests only, as the service
+  # repositories run it. A scan error fails it: the log's "finished scanning" line shows the bytes it read.
+  secrets-scan:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/secrets-scanner.yml
+    permissions:
+      contents: read
+
+  # The Slack notification never runs in this repository: there is no token, and the post would fail. Calling it makes
+  # GitHub load the workflow, its input and its secret, with every run; tests/test_service_workflows.py checks the rest.
+  slack-notify:
+    if: github.repository != 'infrahouse/workflows'
+    uses: ./.github/workflows/slack-notify-failure.yml
+    permissions: {}
+    with:
+      channel: self-test
+
   # The workflows of the module templates (checkov, docs, release, the review and the notification), as module
   # repositories call them. What must never run here is skipped by the shared workflows' own conditions: docs' deploy
   # (it names the github-pages environment, which GitHub would create here), the release, the review and the

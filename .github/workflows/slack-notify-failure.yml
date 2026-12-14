@@ -1,0 +1,59 @@
+---
+# A Slack message that a workflow run failed, posted with the Slack app's bot token that the caller passes.
+#
+# It replaces the `notify_on_failure` job of github-control's drift wrapper template (the service repositories). The
+# message names the caller's workflow (`github.workflow`) and repository, with a link to the run. The caller decides
+# when it runs:
+#
+#   jobs:
+#     config-drift-check:
+#       ...
+#     notify_on_failure:
+#       name: "Notify #infra slack on failure"
+#       needs: ["config-drift-check"]
+#       if: ${{ failure() }}
+#       uses: infrahouse/workflows/.github/workflows/slack-notify-failure.yml@v1
+#       with:
+#         channel: ${{ vars.INFRA_NOTIFICATION_CHANNEL }}
+#       secrets:
+#         SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
+#
+# Without the secret or the channel, Slack refuses the post and the job fails.
+name: Slack notification on failure
+
+on:  # yamllint disable-line rule:truthy
+  workflow_call:
+    inputs:
+      channel:
+        description: >-
+          The Slack channel to post in, its ID or name. The service repositories pass the INFRA_NOTIFICATION_CHANNEL
+          variable.
+        type: string
+        required: true
+    secrets:
+      SLACK_BOT_TOKEN:
+        description: The Slack app's bot token, with chat:write. It goes to the post step only.
+        required: false
+
+permissions: {}
+
+jobs:
+  notify:
+    name: Post to Slack
+    runs-on: ["self-hosted", "Linux", "noble"]
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      # A JavaScript action (node20, dist/index.js), with no `uses:` of its own.
+      - name: Post to Slack
+        uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a  # v2.1.1
+        with:
+          method: chat.postMessage
+          token: ${{ secrets.SLACK_BOT_TOKEN }}
+          # The action reads the payload as YAML. The text is a folded block: its lines join with a space, and a
+          # workflow name with a quote or a colon can't break it.
+          payload: |
+            channel: "${{ inputs.channel }}"
+            text: >-
+              ❌ ${{ github.workflow }} failed for ${{ github.repository }}. Check the workflow run for more details:
+              ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}.

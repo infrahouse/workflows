@@ -482,12 +482,14 @@ The check is `vulnerability-check / osv-scan`; today's private check is `vulnera
 
 ### `secrets-scanner.yml`
 
-TruffleHog over a pull request's commits, from the default branch to `HEAD`, reporting verified secrets only, on the
-self-hosted noble runners: github-control's service-repo `secrets-scanner.yml` template, the same job. The template ran
-the action at v3.95.8 with the CLI image `latest`; here the action is v3.100.1, today's `latest`, and the image is
-that release's, by digest. A test fails when the action's pin and the image's version differ, so Renovate's update of
-the action waits until the image moves too. On a push to the default branch the base and the head are one commit, and
-TruffleHog fails: call it on pull requests and merge groups. The job is named `TruffleHog`.
+TruffleHog over a pull request's or a merge group's commits, from its base commit to its head, reporting verified
+secrets only, on the self-hosted noble runners: github-control's service-repo `secrets-scanner.yml` template's job,
+with two fixes. The template passed the default branch's name as the base, which TruffleHog's clone of the checkout
+can't resolve: it logged `unable to resolve ref`, scanned nothing and passed, on every pull request. Here the base and
+the head are commit SHAs, and `--fail-on-scan-errors` fails the job on such an error. The template ran the action at
+v3.95.8 with the CLI image `latest`; here the action is v3.100.1, today's `latest`, and the image is that release's,
+by digest. A test fails when the action's pin and the image's version differ, so Renovate's update of the action
+waits until the image moves too. Call it on pull requests and merge groups. The job is named `TruffleHog`.
 
 **Permissions:** `contents: read`.
 
@@ -819,7 +821,7 @@ tests the commit under review. It uses no AWS role and no secrets.
 | `scanner-private / osv-scan` | The private scanner on the self-hosted runners. |
 | `scanner-service / osv-scan` | The service scanner's `ih-github scan`, with its own toolkit and osv-scanner. |
 | `scanner-service / sast` | `semgrep scan --error` over this repository, through `ih-github run` on a pull request. |
-| `secrets-scan / TruffleHog` | TruffleHog over the pull request's commits, with the pinned image; on pull requests only. |
+| `secrets-scan / TruffleHog` | TruffleHog over the pull request's commits, by SHA, with the pinned image; on pull requests. |
 | `slack-notify` | Skipped: GitHub loads the Slack notification, which never runs here. |
 | `checkov / Checkov` | Checkov on `tests/fixtures/checkov`, which passes only with its `.checkov.yml`. |
 | `docs / Build Documentation` | The documentation build on `tests/fixtures/docs`; on pull requests only. |
@@ -900,8 +902,8 @@ with a real git repository and a stand-in `npx` (the diff, the first review and 
 
 The service repositories' workflows run on this repository. `scanner-service` installs its own infrahouse-toolkit,
 semgrep and osv-scanner and runs both jobs; on a pull request, `ih-github run` posts semgrep's output as a comment,
-which the next run updates. `secrets-scan` runs TruffleHog over the pull request's commits; on `main` the base and the
-head are one commit, which TruffleHog refuses, so it runs on pull requests only. The Slack notification can't post
+which the next run updates. `secrets-scan` runs TruffleHog over the pull request's commits, on pull requests only, as
+the callers run it; its log's `finished scanning` line shows the bytes it read. The Slack notification can't post
 here, as there is no token: `slack-notify` calls it with `if: github.repository != 'infrahouse/workflows'`, so GitHub
 loads the workflow, its input and its secret on every run, and its job never runs.
 [`tests/test_service_workflows.py`](tests/test_service_workflows.py), in `workflow-lint`, checks the three workflows'

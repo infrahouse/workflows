@@ -178,16 +178,19 @@ def test_checkouts_keep_no_token(name: str):
                 assert step["with"]["persist-credentials"] is False
 
 
-def test_trufflehog_scans_as_the_template():
-    """Every commit from the default branch to HEAD, verified secrets only."""
+def test_trufflehog_scans_the_pull_requests_commits():
+    """
+    From the base commit to the head, by SHA, verified secrets only, failing on a scan error. The template's base, the
+    default branch's name, doesn't resolve in TruffleHog's clone of the checkout: it scanned nothing, and passed.
+    """
     workflow = Workflow.shared(SECRETS_SCANNER)
     assert workflow.step("TruffleHog", "Checkout code")["with"]["fetch-depth"] == 0
     scan = workflow.step("TruffleHog", "TruffleHog OSS")["with"]
     assert {key: value for key, value in scan.items() if key != "version"} == {
         "path": "./",
-        "base": "${{ github.event.repository.default_branch }}",
-        "head": "HEAD",
-        "extra_args": "--only-verified",
+        "base": "${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha }}",
+        "head": "${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha }}",
+        "extra_args": "--only-verified --fail-on-scan-errors",
     }
 
 
@@ -360,7 +363,7 @@ def test_each_service_workflow_has_a_self_test(self_test: Workflow, job: str, na
 
 
 def test_secrets_scan_self_test_on_pull_requests_only(self_test: Workflow):
-    """On main the base and the head are one commit, which TruffleHog refuses."""
+    """As the callers run it: on pull requests (and merge groups, which this repository doesn't use)."""
     assert self_test.jobs["secrets-scan"]["if"] == "github.event_name == 'pull_request'"
 
 

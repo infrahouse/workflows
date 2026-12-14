@@ -201,8 +201,8 @@ jobs:
       contents: read
       pull-requests: write
 
-  # TruffleHog over the pull request's commits, with the pinned image. On main the base and the head are one commit,
-  # which TruffleHog refuses, so on pull requests only, as the service repositories run it.
+  # TruffleHog over the pull request's commits, with the pinned image, on pull requests only, as the service
+  # repositories run it. A scan error fails it: the log's "finished scanning" line shows the bytes it read.
   secrets-scan:
     if: github.event_name == 'pull_request'
     uses: ./.github/workflows/secrets-scanner.yml

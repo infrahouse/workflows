@@ -102,6 +102,21 @@ class Workflow:
         """
         return all(ACCESS[caller.get(scope, "none")] >= ACCESS[access] for scope, access in asked.items())
 
+    def assert_calls(self, job: str, name: str):
+        """
+        Assert that a job calls a shared workflow by local path, at the commit under test, with no secret, and grants
+        what each of the shared workflow's jobs asks for.
+
+        :param job: The calling job's ID, in this workflow.
+        :param name: The shared workflow's file name.
+        """
+        caller = self.jobs[job]
+        assert caller["uses"] == f"./.github/workflows/{name}"
+        assert "secrets" not in caller
+        called = Workflow.shared(name)
+        for called_job in called.jobs:
+            assert Workflow.grants(caller["permissions"], called.permissions(called_job)), called_job
+
     def condition(self, job: str) -> str:
         """
         A job's ``if:``, with its whitespace collapsed.
@@ -446,20 +461,10 @@ def test_readme_callers_keep_the_templates_concurrency():
 # --- The self-tests ---
 
 
-@pytest.fixture(name="self_test")
-def fixture_self_test() -> Workflow:
-    """self-test.yml, parsed."""
-    return Workflow(SELF_TEST)
-
-
 @pytest.mark.parametrize("job, name", SELF_TESTS.items())
 def test_self_test_calls_the_local_workflow(self_test: Workflow, job: str, name: str):
     """By local path, at the commit under test, granting what the workflow asks, with no secret."""
-    caller = self_test.jobs[job]
-    assert caller["uses"] == f"./.github/workflows/{name}"
-    assert "secrets" not in caller
-    for called in Workflow.shared(name).jobs:
-        assert Workflow.grants(caller["permissions"], Workflow.shared(name).permissions(called)), called
+    self_test.assert_calls(job, name)
 
 
 @pytest.mark.parametrize(

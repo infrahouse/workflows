@@ -19,7 +19,7 @@ from typing import Dict, Iterator, List
 import pytest
 import yaml
 
-from test_module_templates import README, SELF_TEST, WORKFLOWS, Workflow
+from test_module_templates import README, WORKFLOWS, Workflow
 
 SECRETS_SCANNER = "secrets-scanner.yml"
 SERVICE_SCANNER = "vulnerability-scanner-service.yml"
@@ -353,20 +353,10 @@ def test_readme_lists_the_workflows():
 # --- The self-tests ---
 
 
-@pytest.fixture(name="self_test")
-def fixture_self_test() -> Workflow:
-    """self-test.yml, parsed."""
-    return Workflow(SELF_TEST)
-
-
 @pytest.mark.parametrize("job, name", SELF_TESTS.items())
-def test_self_test_calls_the_local_workflow(self_test: Workflow, job: str, name: str):
-    """By local path, at the commit under test, granting what the workflow asks, with no secret."""
-    caller = self_test.jobs[job]
-    assert caller["uses"] == f"./.github/workflows/{name}"
-    assert "secrets" not in caller
-    for called in Workflow.shared(name).jobs:
-        assert Workflow.grants(caller["permissions"], Workflow.shared(name).permissions(called)), called
+def test_each_service_workflow_has_a_self_test(self_test: Workflow, job: str, name: str):
+    """Called at the commit under test, with no secret, granting what its jobs ask for."""
+    self_test.assert_calls(job, name)
 
 
 def test_secrets_scan_self_test_on_pull_requests_only(self_test: Workflow):

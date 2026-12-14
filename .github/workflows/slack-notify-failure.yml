@@ -1,9 +1,9 @@
 ---
 # A Slack message that a workflow run failed, posted with the Slack app's bot token that the caller passes.
 #
-# It replaces the `notify_on_failure` job of github-control's drift wrapper template (the service repositories): the
-# same step, slackapi/slack-github-action v2.1.1, on the same runners. Its message names the caller's workflow
-# (`github.workflow`), where the template's said "Terraform Drift Detection". The caller decides when it runs:
+# It replaces the `notify_on_failure` job of github-control's drift wrapper template (the service repositories). The
+# message names the caller's workflow (`github.workflow`) and repository, with a link to the run. The caller decides
+# when it runs:
 #
 #   jobs:
 #     config-drift-check:
@@ -18,7 +18,7 @@
 #       secrets:
 #         SLACK_BOT_TOKEN: ${{ secrets.SLACK_BOT_TOKEN }}
 #
-# Without the secret or the channel, Slack refuses the post and the job fails, as the template's job does today.
+# Without the secret or the channel, Slack refuses the post and the job fails.
 name: Slack notification on failure
 
 on:  # yamllint disable-line rule:truthy

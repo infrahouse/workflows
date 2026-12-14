@@ -19,7 +19,7 @@ from typing import Dict, Iterator, List
 import pytest
 import yaml
 
-from test_module_templates import README, WORKFLOWS, Workflow
+from test_module_templates import README, Workflow
 
 SECRETS_SCANNER = "secrets-scanner.yml"
 SERVICE_SCANNER = "vulnerability-scanner-service.yml"
@@ -31,61 +31,88 @@ NOBLE = ["self-hosted", "Linux", "noble"]
 PULL_REQUEST_AND_MERGE_GROUP = {"pull_request": {"branches": ["main"]}, "merge_group": {"branches": ["main"]}}
 
 
-def strings(value) -> Iterator[str]:
-    """
-    Every string in a parsed YAML value, keys included.
+class ServiceWorkflow(Workflow):
+    """A shared workflow, with what these tests read from it besides its structure."""
 
-    :param value: A mapping, a list or a scalar.
-    :return: The strings, depth first.
-    """
-    if isinstance(value, dict):
-        for key, item in value.items():
-            yield from strings(key)
-            yield from strings(item)
-    elif isinstance(value, list):
-        for item in value:
-            yield from strings(item)
-    elif isinstance(value, str):
-        yield value
+    # --- Public properties ---
+
+    @property
+    def job_strings(self) -> List[str]:
+        """Every string in the jobs, keys included: a secret anywhere in them is one of these."""
+        return list(self._strings(self.jobs))
+
+    # --- Public methods ---
+
+    def pinned_version(self, action: str) -> str:
+        """
+        The version in the comment of an action's pin.
+
+        :param action: The action, ``owner/repo``.
+        :return: The version, without its ``v``.
+        """
+        text = self._path.read_text(encoding="utf-8")
+        return re.search(rf"uses: {re.escape(action)}@[0-9a-f]{{40}}  # v(\S+)$", text, re.MULTILINE).group(1)
+
+    # --- Private methods ---
+
+    @classmethod
+    def _strings(cls, value) -> Iterator[str]:
+        """
+        Every string in a parsed YAML value, keys included, depth first.
+
+        :param value: A mapping, a list or a scalar.
+        :return: The strings.
+        """
+        if isinstance(value, dict):
+            for key, item in value.items():
+                yield from cls._strings(key)
+                yield from cls._strings(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from cls._strings(item)
+        elif isinstance(value, str):
+            yield value
 
 
-def pinned_version(name: str, action: str) -> str:
-    """
-    The version in the comment of an action's pin.
+class StandIns:
+    """Stand-ins for ``ih-github`` and ``semgrep`` that log their arguments, and a step's script run with them."""
 
-    :param name: The workflow's file name.
-    :param action: The action, ``owner/repo``.
-    :return: The version, without its ``v``.
-    """
-    text = (WORKFLOWS / name).read_text(encoding="utf-8")
-    return re.search(rf"uses: {re.escape(action)}@[0-9a-f]{{40}}  # v(\S+)$", text, re.MULTILINE).group(1)
+    COMMANDS = ["ih-github", "semgrep"]
 
+    def __init__(self, directory: Path):
+        self._directory = directory
+        self._bin = directory / "bin"
+        self._log = directory / "calls.log"
+        self._bin.mkdir()
+        for command in self.COMMANDS:
+            stand_in = self._bin / command
+            stand_in.write_text(f'#!/usr/bin/env bash\necho "{command} $*" >> "{self._log}"\n', encoding="utf-8")
+            stand_in.chmod(stand_in.stat().st_mode | stat.S_IXUSR)
 
-def run_step(script: str, directory: Path, env: Dict[str, str]) -> List[str]:
-    """
-    Run a step's script as the runner does, with stand-ins for ``ih-github`` and ``semgrep`` that log their arguments.
+    # --- Public properties ---
 
-    :param script: The step's ``run``.
-    :param directory: The test's directory.
-    :param env: The step's variables.
-    :return: The stand-ins' calls, one line each: the command, then its arguments.
-    """
-    bin_directory = directory / "bin"
-    bin_directory.mkdir()
-    log = directory / "calls.log"
-    for command in ["ih-github", "semgrep"]:
-        stand_in = bin_directory / command
-        stand_in.write_text(f'#!/usr/bin/env bash\necho "{command} $*" >> "{log}"\n', encoding="utf-8")
-        stand_in.chmod(stand_in.stat().st_mode | stat.S_IXUSR)
-    step = directory / "step.sh"
-    step.write_text(script, encoding="utf-8")
-    subprocess.run(
-        ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(step)],
-        cwd=directory,
-        env={"PATH": f"{bin_directory}:{os.environ['PATH']}", "HOME": str(directory), **env},
-        check=True,
-    )
-    return log.read_text(encoding="utf-8").splitlines()
+    @property
+    def calls(self) -> List[str]:
+        """The stand-ins' calls so far, one line each: the command, then its arguments."""
+        return self._log.read_text(encoding="utf-8").splitlines() if self._log.exists() else []
+
+    # --- Public methods ---
+
+    def run(self, script: str, env: Dict[str, str]):
+        """
+        Run a step's script as the runner does, with the stand-ins first on the PATH. A failed script fails the test.
+
+        :param script: The step's ``run``.
+        :param env: The step's variables.
+        """
+        step = self._directory / "step.sh"
+        step.write_text(script, encoding="utf-8")
+        subprocess.run(
+            ["bash", "--noprofile", "--norc", "-eo", "pipefail", str(step)],
+            cwd=self._directory,
+            env={"PATH": f"{self._bin}:{os.environ['PATH']}", "HOME": str(self._directory), **env},
+            check=True,
+        )
 
 
 # --- The workflows ---
@@ -113,14 +140,14 @@ def test_inputs(name: str, expected: dict):
 @pytest.mark.parametrize("name", [SECRETS_SCANNER, SERVICE_SCANNER])
 def test_scanners_read_no_secret_but_the_jobs_token(name: str):
     """No declared secret, and no secret in the jobs but the job's own GITHUB_TOKEN."""
-    workflow = Workflow.shared(name)
+    workflow = ServiceWorkflow.shared(name)
     assert "secrets" not in (workflow.triggers["workflow_call"] or {})
-    found = {match for text in strings(workflow.jobs) for match in re.findall(r"secrets\.(\w+)", text)}
+    found = {match for text in workflow.job_strings for match in re.findall(r"secrets\.(\w+)", text)}
     assert found <= {"GITHUB_TOKEN"}
 
 
 def test_slack_token_is_an_optional_secret():
-    """Declared by name, optional: without it the post fails, as the template's job does."""
+    """Declared by name, optional: without it Slack refuses the post, and the job fails."""
     declared = Workflow.shared(SLACK).triggers["workflow_call"]["secrets"]
     assert list(declared) == ["SLACK_BOT_TOKEN"]
     assert declared["SLACK_BOT_TOKEN"]["required"] is False
@@ -128,8 +155,8 @@ def test_slack_token_is_an_optional_secret():
 
 def test_slack_token_goes_to_the_post_step_only():
     """The one place in the jobs that names a secret is the post step's token."""
-    workflow = Workflow.shared(SLACK)
-    assert [text for text in strings(workflow.jobs) if "secrets." in text] == ["${{ secrets.SLACK_BOT_TOKEN }}"]
+    workflow = ServiceWorkflow.shared(SLACK)
+    assert [text for text in workflow.job_strings if "secrets." in text] == ["${{ secrets.SLACK_BOT_TOKEN }}"]
     assert workflow.step("notify", "Post to Slack")["with"]["token"] == "${{ secrets.SLACK_BOT_TOKEN }}"
     assert "env" not in workflow.jobs["notify"]
 
@@ -163,7 +190,7 @@ def test_job_names(name: str, expected: dict):
 
 @pytest.mark.parametrize("name", SERVICE_WORKFLOWS)
 def test_runs_on_the_noble_runners(name: str):
-    """The templates' runners: the organization's self-hosted noble runners."""
+    """The organization's self-hosted noble runners."""
     assert {job: value["runs-on"] for job, value in Workflow.shared(name).jobs.items()} == {
         job: NOBLE for job in Workflow.shared(name).jobs
     }
@@ -180,8 +207,8 @@ def test_checkouts_keep_no_token(name: str):
 
 def test_trufflehog_scans_the_pull_requests_commits():
     """
-    From the base commit to the head, by SHA, verified secrets only, failing on a scan error. The template's base, the
-    default branch's name, doesn't resolve in TruffleHog's clone of the checkout: it scanned nothing, and passed.
+    From the base commit to the head, by SHA, which TruffleHog's clone of the checkout resolves; verified secrets only;
+    a scan error fails the job instead of passing with nothing scanned.
     """
     workflow = Workflow.shared(SECRETS_SCANNER)
     assert workflow.step("TruffleHog", "Checkout code")["with"]["fetch-depth"] == 0
@@ -196,13 +223,16 @@ def test_trufflehog_scans_the_pull_requests_commits():
 
 def test_trufflehog_image_is_the_actions_release_by_digest():
     """The CLI image of the action's own release, by digest: Renovate moves the pin, and this fails until both move."""
-    version = Workflow.shared(SECRETS_SCANNER).step("TruffleHog", "TruffleHog OSS")["with"]["version"]
+    workflow = ServiceWorkflow.shared(SECRETS_SCANNER)
+    version = workflow.step("TruffleHog", "TruffleHog OSS")["with"]["version"]
     assert re.fullmatch(r"[0-9.]+@sha256:[0-9a-f]{64}", version)
-    assert version.split("@")[0] == pinned_version(SECRETS_SCANNER, "trufflesecurity/trufflehog")
+    assert version.split("@")[0] == workflow.pinned_version(
+        "trufflesecurity/trufflehog"
+    ), 'Move the image with the action: README.md, "Adding a workflow, an action or a secret".'
 
 
 def test_service_scanner_pins_its_tools():
-    """Exact versions, and osv-scanner's SHA-256; the template installed `~=` ranges from requirements.txt."""
+    """Exact versions, and osv-scanner's SHA-256."""
     env = Workflow.shared(SERVICE_SCANNER).document["env"]
     assert env == {
         "INFRAHOUSE_TOOLKIT_VERSION": env["INFRAHOUSE_TOOLKIT_VERSION"],
@@ -277,7 +307,9 @@ def test_service_scanner_steps(tmp_path: Path, job: str, step: str, pull_request
     }
     assert "${{" not in workflow_step["run"]
     env = {"GITHUB_TOKEN": "token", "PULL_REQUEST": pull_request, "REPOSITORY": "infrahouse/aws-service-example"}
-    assert run_step(workflow_step["run"], tmp_path, env) == expected
+    stand_ins = StandIns(tmp_path)
+    stand_ins.run(workflow_step["run"], env)
+    assert stand_ins.calls == expected
 
 
 @pytest.mark.parametrize(
@@ -315,7 +347,7 @@ def test_slack_payload(workflow_name: str):
     ],
 )
 def test_readme_scanner_caller(name: str, job: str, triggers: dict):
-    """The template's triggers and one job that calls the workflow at v1, with no inputs and no secrets."""
+    """The callers' triggers and one job that calls the workflow at v1, with no inputs and no secrets."""
     caller = Workflow.shared(name).readme_caller
     assert caller[True] == triggers
     assert list(caller["jobs"]) == [job]

@@ -1,0 +1,108 @@
+---
+# ECR Public image: build a container image and push it to public.ecr.aws/infrahouse/<image>.
+#
+# terraform-aws-github-backup's container-CD.yml and terraform-aws-openvpn's portal-CD.yaml call it on a push to main,
+# each with its directory, its image and its repository's registry role:
+#
+#   on:  # yamllint disable-line rule:truthy
+#     push:
+#       branches: [main]
+#   permissions:
+#     id-token: write
+#     contents: read
+#   jobs:
+#     image:
+#       uses: infrahouse/workflows/.github/workflows/ecr-public-image.yml@v1
+#       with:
+#         context: portal
+#         image: openvpn-portal
+#         role-arn: arn:aws:iam::493370826424:role/ih-tf-terraform-aws-openvpn-github
+#
+# The image is tagged latest, the commit's SHA, its short SHA and, if a git tag points at the commit, that tag. The
+# build runs without AWS credentials: the role is assumed after it, for the login and the push only. An empty
+# role-arn builds without pushing, as the self-test does. Every action is pinned to a full commit SHA. See README.md.
+name: ECR Public image
+
+on:  # yamllint disable-line rule:truthy
+  workflow_call:
+    inputs:
+      context:
+        description: Directory, relative to the repository root, of the Dockerfile; the build's context.
+        type: string
+        required: true
+      image:
+        description: The image's repository in ECR Public, under the infrahouse alias.
+        type: string
+        required: true
+      role-arn:
+        description: The role that pushes the image. An empty string builds the image without pushing it.
+        type: string
+        required: true
+
+# The same permissions as the workflows this replaces. A caller must grant both.
+permissions:
+  id-token: write  # OIDC token for configure-aws-credentials
+  contents: read
+
+env:
+  REGISTRY: public.ecr.aws/infrahouse
+
+jobs:
+  image:
+    name: Build and Push Image
+    runs-on: ubuntu-latest
+
+    steps:
+      # The whole history and its tags, so the build step sees a tag that points at the commit.
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          fetch-depth: 0
+          fetch-tags: true
+          persist-credentials: false
+
+      - name: Build the image
+        id: build
+        working-directory: ${{ inputs.context }}
+        env:
+          IMAGE: ${{ inputs.image }}
+        run: |
+          tags=("latest" "$GITHUB_SHA" "${GITHUB_SHA::7}")
+          git_tag="$(git tag --points-at "$GITHUB_SHA" | head -n 1)"
+          if [ -n "$git_tag" ]; then
+            tags+=("$git_tag")
+          fi
+          arguments=()
+          for tag in "${tags[@]}"; do
+            arguments+=(--tag "$REGISTRY/$IMAGE:$tag")
+          done
+          docker build "${arguments[@]}" .
+          echo "Built $REGISTRY/$IMAGE, tagged ${tags[*]}"
+          echo "tags=${tags[*]}" >> "$GITHUB_OUTPUT"
+
+      # ECR Public's API is in us-east-1 only.
+      - name: Configure AWS Credentials
+        if: inputs.role-arn != ''
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708  # v5.1.1
+        with:
+          role-to-assume: ${{ inputs.role-arn }}
+          role-session-name: ecr-public-image
+          aws-region: us-east-1
+
+      - name: Login to Amazon ECR Public
+        if: inputs.role-arn != ''
+        uses: aws-actions/amazon-ecr-login@4e2d8e39d7a39068ab482ed3757ebcfbe06f5e47  # v2.2.1
+        with:
+          registry-type: public
+
+      - name: Push the image
+        if: inputs.role-arn != ''
+        env:
+          IMAGE: ${{ inputs.image }}
+          TAGS: ${{ steps.build.outputs.tags }}
+        run: |
+          read -ra tags <<< "$TAGS"
+          for tag in "${tags[@]}"; do
+            docker push "$REGISTRY/$IMAGE:$tag"
+          done
+          echo "Pushed $REGISTRY/$IMAGE, tagged ${tags[*]}"

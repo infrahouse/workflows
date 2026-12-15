@@ -1,0 +1,124 @@
+---
+# Debian package: build a repository's package for each Ubuntu codename and publish it to the InfraHouse APT
+# repository, infrahouse-release-<codename>.
+#
+# puppet-code, infrahouse-puppet-data and osv-scanner call it from their CD on a push to main, each with its package
+# and its repository's registry role; puppet-code's CI calls it with publish: false, to build only:
+#
+#   on:  # yamllint disable-line rule:truthy
+#     push:
+#       branches: ["main"]
+#   permissions:
+#     id-token: write  # for the role; a caller that only builds grants contents: read alone
+#     contents: read
+#   jobs:
+#     deploy:
+#       uses: infrahouse/workflows/.github/workflows/debian-package.yml@v1
+#       with:
+#         package: ../puppet-code_*.deb
+#         role-arn: arn:aws:iam::493370826424:role/ih-tf-puppet-code-github
+#
+# The repository's Makefile does the work: `sudo make install-infrahouse-repo`, `sudo make bootstrap`, then
+# `OS_VERSION=<codename> make package`. The role is assumed last, right before the publish, so no build step has AWS
+# credentials. Every action is pinned to a full commit SHA. See README.md for the inputs.
+name: Debian package
+
+on:  # yamllint disable-line rule:truthy
+  workflow_call:
+    inputs:
+      package:
+        description: >-
+          The built package, a glob relative to working-directory, e.g. ../puppet-code_*.deb. Every file it matches is
+          published.
+        type: string
+        required: true
+      codenames:
+        description: The Ubuntu codenames to build and publish for, as a JSON list; one job each.
+        type: string
+        default: '["noble"]'
+      publish:
+        description: Whether to publish the package. false builds it only, without AWS, as puppet-code's CI does.
+        type: boolean
+        default: true
+      role-arn:
+        description: >-
+          The role that publishes, assumed only when publish is true. An empty string publishes without AWS
+          credentials, as the self-test does against a stand-in ih-s3-reprepro.
+        type: string
+        default: ""
+      aws-region:
+        description: Region of the role's session, the packager secrets and the release buckets.
+        type: string
+        default: us-west-1
+      working-directory:
+        description: Directory, relative to the repository root, of the Makefile.
+        type: string
+        default: "."
+
+# No permissions of its own: the job has the caller's. A caller that publishes with a role grants id-token: write and
+# contents: read; puppet-code's CI, which only builds, grants contents: read. A called workflow can't ask for more
+# than its caller grants, so asking here would make the build-only caller grant an OIDC token it never uses.
+jobs:
+  package:
+    name: Debian package (${{ matrix.codename }})
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        codename: ${{ fromJSON(inputs.codenames) }}
+
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install InfraHouse APT repository
+        run: sudo make install-infrahouse-repo
+
+      - name: Install the build dependencies
+        run: sudo make bootstrap
+
+      # ih-s3-reprepro is infrahouse-toolkit's; reprepro, gpg and s3fs are what it runs.
+      - name: Install the publishing tools
+        run: sudo apt-get -y install infrahouse-toolkit reprepro gpg s3fs
+
+      - name: Build package
+        env:
+          OS_VERSION: ${{ matrix.codename }}
+        run: make package
+
+      - name: Configure AWS Credentials
+        if: inputs.publish && inputs.role-arn != ''
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708  # v5.1.1
+        with:
+          role-to-assume: ${{ inputs.role-arn }}
+          role-session-name: debian-package
+          aws-region: ${{ inputs.aws-region }}
+
+      - name: Publish Debian package
+        if: inputs.publish
+        env:
+          AWS_REGION: ${{ inputs.aws-region }}
+          CODENAME: ${{ matrix.codename }}
+          PACKAGE: ${{ inputs.package }}
+        run: |
+          shopt -s nullglob
+          # The glob is expanded here, on purpose: unquoted.
+          # shellcheck disable=SC2206
+          packages=($PACKAGE)
+          if [ "${#packages[@]}" -eq 0 ]; then
+            echo "::error::No file matches the package glob, ${PACKAGE}, in $PWD"
+            exit 1
+          fi
+          ih-s3-reprepro \
+            --aws-region "$AWS_REGION" \
+            --bucket "infrahouse-release-${CODENAME}" \
+            --gpg-key-secret-id "packager-key-${CODENAME}" \
+            --gpg-passphrase-secret-id "packager-passphrase-${CODENAME}" \
+            includedeb \
+            "$CODENAME" \
+            "${packages[@]}"

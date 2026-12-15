@@ -14,7 +14,7 @@ import re
 import stat
 import subprocess
 from pathlib import Path
-from typing import Dict, List, Mapping
+from typing import Dict, List, Mapping, Optional
 
 import pytest
 import yaml
@@ -105,7 +105,7 @@ class Workflow:
     def assert_calls(self, job: str, name: str):
         """
         Assert that a job calls a shared workflow by local path, at the commit under test, with no secret, and grants
-        what each of the shared workflow's jobs asks for.
+        what each of the shared workflow's jobs asks for. A job that asks for none has the caller's permissions.
 
         :param job: The calling job's ID, in this workflow.
         :param name: The shared workflow's file name.
@@ -115,7 +115,7 @@ class Workflow:
         assert "secrets" not in caller
         called = Workflow.shared(name)
         for called_job in called.jobs:
-            assert Workflow.grants(caller["permissions"], called.permissions(called_job)), called_job
+            assert Workflow.grants(caller["permissions"], called.permissions(called_job) or {}), called_job
 
     def condition(self, job: str) -> str:
         """
@@ -126,12 +126,12 @@ class Workflow:
         """
         return " ".join(self.jobs[job]["if"].split())
 
-    def permissions(self, job: str) -> Dict[str, str]:
+    def permissions(self, job: str) -> Optional[Dict[str, str]]:
         """
         What a job's token may do: its own ``permissions``, or the workflow's.
 
         :param job: The job's ID.
-        :return: The permissions, by scope.
+        :return: The permissions, by scope; None if neither declares any, so a called job has its caller's.
         """
         return self.jobs[job].get("permissions", self._workflow.get("permissions"))
 

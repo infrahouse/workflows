@@ -1065,8 +1065,11 @@ It replaces the CD of puppet-code, infrahouse-puppet-data and osv-scanner, and p
 How they differed:
 
 - puppet-code and infrahouse-puppet-data ran `sudo bash support/install_deps.sh`, which installs the APT repository
-  for `noble`, runs `make bootstrap` and installs the same four packages, plus base packages the runner has;
-  osv-scanner ran the same Makefile targets as here, `make bootstrap` without `sudo` (it only echoes).
+  for `noble`, runs `make bootstrap` and installs the same four packages; osv-scanner ran the same Makefile targets
+  as here, `make bootstrap` without `sudo` (it only echoes).
+- puppet-code's `install_deps.sh` also installed `curl make gpg python-is-python3 sudo build-essential dpkg-dev`. The
+  `ubuntu-24.04` image has all of them but `build-essential`, which `debuild` needs: puppet-code's `make bootstrap`
+  installs it from its caller's pull request on, as infrahouse-puppet-data's does.
 - infrahouse-puppet-data assumed its role before installing anything; puppet-code and osv-scanner after. Every role
   session had its own name.
 - puppet-code's CI assumed the role and never used it: its caller now grants `contents: read` only.

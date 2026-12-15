@@ -43,21 +43,25 @@ The design is "Design: pinning GitHub Actions in one place (SEC-46 slice 6)", at
 | [`slack-notify-failure.yml`](#slack-notify-failureyml) | the drift wrapper's `notify_on_failure` job |
 | [`trivy.yml`](#trivyyml) | a module's hand-written `trivy.yml` |
 | [`python-ci.yml`](#python-ciyml) | a Python library's `python-CI.yml` |
+| [`python-cd.yml`](#python-cdyml) | a Python library's `python-CD.yml` |
+| [`ecr-public-image.yml`](#ecr-public-imageyml) | a module's container image CD |
+| [`debian-package.yml`](#debian-packageyml) | a Debian package's CD, and puppet-code's CI |
 
 The two scanners replace the templates of the same names in github-control's `modules/plain-repo/files/`. The drift
 workflow replaces github-control's `modules/service-repo/templates/terraform-drift.yml`, and is the one drift workflow
 of the `terraform_aws` repositories, which have none today (IH-217). The five module workflows replace the templates
 of the same names in `modules/plain-repo/files/` (the review's is `terraform-review.yml`). The last three replace
 the service repositories' templates in `modules/service-repo/templates/`: `secrets-scanner.yml`,
-`vuln-scanner-pr.yml`, and the drift wrapper's Slack job. `trivy.yml` and `python-ci.yml` replace hand-written
-workflows, not templates: the `trivy.yml` of three modules, and the `python-CI.yml` of infrahouse-core and
-pytest-infrahouse.
+`vuln-scanner-pr.yml`, and the drift wrapper's Slack job. The rest replace hand-written workflows, not templates:
+`trivy.yml` the `trivy.yml` of three modules, `python-ci.yml` and `python-cd.yml` the `python-CI.yml` and
+`python-CD.yml` of infrahouse-core and pytest-infrahouse, `ecr-public-image.yml` the image CD of two modules, and
+`debian-package.yml` the CD of three Debian packages and puppet-code's CI.
 
-Only module CI, the review and the Slack notification read secrets: each an explicit list of optional ones, given to
-the steps that need it by name. Module CI's caller passes them with `secrets: inherit`; the review's and the
-notification's callers pass their one secret by name. A caller must grant at least the permissions a workflow lists;
-the workflow can't use more than the caller grants. `python-ci.yml` lists none: its job has the caller's, so only a
-caller that passes a role grants `id-token: write`. Concurrency stays in the caller.
+Only module CI, the review, the Slack notification and Python CD read secrets: each an explicit list of optional ones,
+given to the steps that need it by name. Module CI's caller passes them with `secrets: inherit`; the others' callers
+pass their one secret by name. A caller must grant at least the permissions a workflow lists; the workflow can't use
+more than the caller grants. `python-ci.yml` and `debian-package.yml` list none: their jobs have the caller's, so only
+a caller that passes a role grants `id-token: write`. Concurrency stays in the caller.
 
 A job in a called workflow reports its check as `<caller job> / <called job>`, for example
 `terraform / Terraform Test`. A repository's required checks change when it starts calling a shared workflow.
@@ -931,6 +935,252 @@ jobs:
 The checks are `python / Python <version>`; the hand-written workflows' were `check (<version>)` in infrahouse-core
 and `test (<version>)` in pytest-infrahouse. None is required.
 
+### `python-cd.yml`
+
+A Python library's CD on GitHub's runners, `ubuntu-latest`: `actions/setup-python` with Python `3.x`, then
+`python -m build` (build 1.6.1, pinned here) in the library's directory. The name and version come from the built
+wheel's metadata. It publishes the distributions with `pypa/gh-action-pypi-publish` only when PyPI answers 404 for
+that version: 200 skips the upload, and any other answer fails the job. The job is named `Publish to PyPI`.
+
+It replaces the `python-CD.yml` of infrahouse-core and pytest-infrahouse, which differed only in how they found the
+version (importing the library after `make bootstrap` or `pip install .`) and published when it differed from PyPI's
+latest, a downgrade included. The build is isolated, so neither needs its dependencies installed. pytest-infrahouse's
+tmate session on `workflow_dispatch` is gone. The publish action is `v1.14.3`'s commit, instead of two commits on
+pypa's branches that no release has.
+
+**Permissions:** `contents: read`. The token authenticates the upload.
+
+**Secrets:** `PYPI_API_TOKEN`, optional, read only by the upload step. A version PyPI has needs none.
+
+| Input | Type | Default | Description |
+| --- | --- | --- | --- |
+| `working-directory` | string | `.` | The library's directory. A library's caller keeps the default. |
+
+infrahouse-core's and pytest-infrahouse's `.github/workflows/python-CD.yml`, the same file:
+
+```yaml
+---
+name: Python Continuous Deployment
+
+on:  # yamllint disable-line rule:truthy
+  push:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    uses: infrahouse/workflows/.github/workflows/python-cd.yml@v1
+    secrets:
+      PYPI_API_TOKEN: ${{ secrets.PYPI_API_TOKEN }}
+```
+
+The check is `deploy / Publish to PyPI`, instead of `deploy`. It isn't required.
+
+### `ecr-public-image.yml`
+
+A container image, built on GitHub's runners (`ubuntu-latest`) from the Dockerfile in `context` and pushed to
+`public.ecr.aws/infrahouse/<image>`. It is tagged `latest`, the commit's SHA, its short SHA and, when a git tag points
+at the commit, that tag. The build runs without AWS credentials: the role is assumed after it, in `us-east-1` (ECR
+Public's region), with the session name `ecr-public-image`, for `aws-actions/amazon-ecr-login` and the push only. An
+empty `role-arn` builds without pushing. The job is named `Build and Push Image`, as before.
+
+It replaces terraform-aws-github-backup's `container-CD.yml` and terraform-aws-openvpn's `portal-CD.yaml`. Both built
+and pushed with the repository's registry role; openvpn's pushed `latest` only, and now pushes the same tags as
+github-backup's.
+
+**Permissions:** `id-token: write` and `contents: read`; a caller must grant both.
+
+**Secrets:** none.
+
+| Input | Type | Default | Description |
+| --- | --- | --- | --- |
+| `context` | string | required | The directory of the Dockerfile, the build's context. |
+| `image` | string | required | The image's repository in ECR Public, under the `infrahouse` alias. |
+| `role-arn` | string | required | The role that pushes; `""` builds without pushing. |
+
+terraform-aws-github-backup's `.github/workflows/container-CD.yml`, on changes to `container/` only, as before:
+
+```yaml
+---
+name: Build and Push Container Image to AWS ECR
+
+on:  # yamllint disable-line rule:truthy
+  push:
+    branches:
+      - main
+    paths:
+      - "container/**"
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  build-and-push-image:
+    uses: infrahouse/workflows/.github/workflows/ecr-public-image.yml@v1
+    with:
+      context: container
+      image: github-backup
+      role-arn: arn:aws:iam::493370826424:role/ih-tf-terraform-aws-github-backup-github
+```
+
+terraform-aws-openvpn's `.github/workflows/portal-CD.yaml`:
+
+```yaml
+---
+name: Build and Push Images to AWS ECR
+
+on:  # yamllint disable-line rule:truthy
+  push:
+    branches:
+      - main
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  build-and-push-image:
+    uses: infrahouse/workflows/.github/workflows/ecr-public-image.yml@v1
+    with:
+      context: portal
+      image: openvpn-portal
+      role-arn: arn:aws:iam::493370826424:role/ih-tf-terraform-aws-openvpn-github
+```
+
+The checks are `build-and-push-image / Build and Push Image`, instead of `Build and Push Image`. Neither is required.
+
+### `debian-package.yml`
+
+A Debian package, built on `ubuntu-24.04` for each codename in `codenames` and published to the InfraHouse APT
+repository. The repository's Makefile does the work: `sudo make install-infrahouse-repo`, `sudo make bootstrap`,
+`sudo apt-get -y install infrahouse-toolkit reprepro gpg s3fs`, then `OS_VERSION=<codename> make package`. With
+`publish`, it assumes `role-arn` last, with the session name `debian-package`, and runs `ih-s3-reprepro includedeb`
+on every file `package` matches, into the bucket `infrahouse-release-<codename>` with the codename's packager key and
+passphrase, in `aws-region`. No build step has AWS credentials. The jobs are named `Debian package (<codename>)`.
+
+It replaces the CD of puppet-code, infrahouse-puppet-data and osv-scanner, and puppet-code's CI, which builds only.
+How they differed:
+
+- puppet-code and infrahouse-puppet-data ran `sudo bash support/install_deps.sh`, which installs the APT repository
+  for `noble`, runs `make bootstrap` and installs the same four packages, plus base packages the runner has;
+  osv-scanner ran the same Makefile targets as here, `make bootstrap` without `sudo` (it only echoes).
+- infrahouse-puppet-data assumed its role before installing anything; puppet-code and osv-scanner after. Every role
+  session had its own name.
+- puppet-code's CI assumed the role and never used it: its caller now grants `contents: read` only.
+- The region was each repository's `AWS_DEFAULT_REGION` secret. The release buckets and the packager secrets are in
+  `us-west-1`, the default of `aws-region`.
+- The tmate sessions on `workflow_dispatch` are gone.
+
+**Permissions:** none of its own: its job has the caller's. A caller that publishes with a role grants
+`id-token: write` and `contents: read`; a caller that only builds, `contents: read`.
+
+**Secrets:** none.
+
+| Input | Type | Default | Description |
+| --- | --- | --- | --- |
+| `package` | string | required | The built package: a glob relative to `working-directory`, `../puppet-code_*.deb`. |
+| `codenames` | string | `'["noble"]'` | The codenames to build and publish for, a JSON list; one job each. |
+| `publish` | boolean | `true` | Whether to publish; `false` builds only, without AWS. |
+| `role-arn` | string | `""` | The role that publishes; `""` publishes without AWS credentials (the self-test). |
+| `aws-region` | string | `us-west-1` | The role session's, the packager secrets' and the buckets' region. |
+| `working-directory` | string | `.` | The Makefile's directory. A caller keeps the default. |
+
+puppet-code's `.github/workflows/CI.yml`, which builds the package without publishing it:
+
+```yaml
+---
+name: Puppet Code Continuous Integration
+
+on:  # yamllint disable-line rule:truthy
+  pull_request:
+    branches: ["main"]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    uses: infrahouse/workflows/.github/workflows/debian-package.yml@v1
+    with:
+      package: ../puppet-code_*.deb
+      publish: false
+```
+
+puppet-code's `.github/workflows/CD.yml`:
+
+```yaml
+---
+name: Puppet Code Continuous Deployment
+
+on:  # yamllint disable-line rule:truthy
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    uses: infrahouse/workflows/.github/workflows/debian-package.yml@v1
+    with:
+      package: ../puppet-code_*.deb
+      role-arn: arn:aws:iam::493370826424:role/ih-tf-puppet-code-github
+```
+
+infrahouse-puppet-data's `.github/workflows/CD.yml`:
+
+```yaml
+---
+name: Puppet Data Continuous Deployment
+
+on:  # yamllint disable-line rule:truthy
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    uses: infrahouse/workflows/.github/workflows/debian-package.yml@v1
+    with:
+      package: ../infrahouse-puppet-data*.deb
+      role-arn: arn:aws:iam::493370826424:role/ih-tf-infrahouse-puppet-data-github
+```
+
+osv-scanner's `.github/workflows/CD.yml`, for three codenames:
+
+```yaml
+---
+name: Continuous Deployment
+
+on:  # yamllint disable-line rule:truthy
+  push:
+    branches: ["main"]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  deploy:
+    uses: infrahouse/workflows/.github/workflows/debian-package.yml@v1
+    with:
+      package: omnibus-osv-scanner/pkg/osv-scanner_*.deb
+      codenames: '["jammy", "noble", "oracular"]'
+      role-arn: arn:aws:iam::493370826424:role/ih-tf-osv-scanner-github
+```
+
+The checks are `<job> / Debian package (<codename>)`, instead of `<job> (<codename>)`.
+
 ## Self-tests
 
 [`.github/workflows/self-test.yml`](.github/workflows/self-test.yml) runs on every pull request, Renovate's
@@ -964,6 +1214,10 @@ tests the commit under review. It uses no AWS role and no secrets.
 | `trivy / Trivy` | Trivy on `tests/fixtures/trivy`, which passes only with its `trivy.yaml`. |
 | `trivy-without-config / Trivy` | Trivy on `tests/fixtures/trivy/scanned`, which has no `trivy.yaml`. |
 | `python-ci / Python 3.12`, `python-ci / Python 3.13` | Python CI on `tests/fixtures/python-package`, with Terraform. |
+| `python-cd / Publish to PyPI` | Python CD on `tests/fixtures/python-cd`, a version PyPI has: the upload is skipped. |
+| `ecr-public-image / Build and Push Image` | The image of `tests/fixtures/ecr-public-image`, built and not pushed. |
+| `debian-package / Debian package (noble)` | The package of `tests/fixtures/debian-package`, built and not published. |
+| `debian-package-publish / Debian package (<codename>)` | Built for `jammy` and `noble`, and published to a stand-in. |
 | `workflow-lint` | `make lint test`: yamllint, actionlint, the pin check, black, pylint, pytest. |
 
 The module CI jobs check each step's variables: the fixture's targets run
@@ -994,6 +1248,16 @@ provider) isn't tested: no caller passes these inputs.
 The CD self-test runs the workflow's real `ih-registry upload` step. The fixture's `make bootstrap` puts its `bin/`
 first on the job's `PATH`, so the step runs `tests/fixtures/terraform-module/bin/ih-registry`, a stand-in that
 publishes nothing and fails unless it is called with exactly `upload`.
+
+The publishing self-tests publish nothing: none has a role or a token. `python-cd` builds a fixture that is
+infrahouse-core 0.1.0 by its metadata, a version PyPI has, so the check skips the upload; `workflow-lint` runs the
+check's script with a stand-in `curl` for PyPI's other answers ([`tests/test_python_cd.py`](tests/test_python_cd.py)).
+`ecr-public-image` builds the fixture's image with an empty `role-arn`, which skips the login and the push;
+[`tests/test_ecr_public_image.py`](tests/test_ecr_public_image.py) runs the build and push scripts with a stand-in
+`docker` and `git`, with and without a tag at the commit. `debian-package-publish` runs the real publish step: the
+fixture's `make package` puts its `bin/` first on the job's `PATH`, so the step runs a stand-in `ih-s3-reprepro`,
+which fails unless it gets `us-west-1`, the codename's bucket and secrets, `includedeb` and the package built for that
+codename, and no AWS credentials.
 
 The drift self-tests run against [`tests/fixtures/terraform-root`](tests/fixtures/terraform-root), which plans without
 AWS: one configuration, a `terraform_data` resource (Terraform's own, no provider to download), linked from

@@ -58,6 +58,13 @@ make clean              # Remove caches and the fixture's files
   CI. `python-ci.yml` asks for no permissions: its job has the caller's, and only a caller with a role grants
   `id-token: write`. The role can't run in the self-tests. Their tests are in `tests/test_trivy.py` and
   `tests/test_python_ci.py`.
+- `.github/workflows/python-cd.yml`, `ecr-public-image.yml`, `debian-package.yml`: the publishing workflows (SEC-46
+  slice 6): the PyPI CD of infrahouse-core and pytest-infrahouse, two modules' ECR Public image, and the APT packages of
+  puppet-code, infrahouse-puppet-data and osv-scanner (and puppet-code's build-only CI). The self-tests publish
+  nothing: python-cd's fixture is a version PyPI has, the image is built without a role, and the Debian package goes
+  to the fixture's stand-in `ih-s3-reprepro`. `debian-package.yml`, like `python-ci.yml`, asks for no permissions.
+  Their tests, which run the steps' scripts with stand-ins (`tests/workflow_step.py`), are in `tests/test_python_cd.py`,
+  `tests/test_ecr_public_image.py` and `tests/test_debian_package.py`.
 - `.github/workflows/self-test.yml`: the self-tests.
 - `scripts/check_action_pins.py`: the pin check; its tests are in `tests/test_check_action_pins.py`.
 - `scripts/release.py`: the `make release-*` targets' promotion; its tests are in `tests/test_release.py`.
@@ -75,6 +82,10 @@ make clean              # Remove caches and the fixture's files
 - `tests/fixtures/python-package/`: the one-function library the python-ci self-test runs. Its `step_env.py` checks
   each step in a job: no AWS credentials or token, setup-python's `python3`, and in the test step, Terraform at
   `.terraform-version`'s version.
+- `tests/fixtures/python-cd/`: python-cd's library, infrahouse-core 0.1.0 by its metadata, so the upload is skipped.
+- `tests/fixtures/ecr-public-image/`: an image of one file, from scratch.
+- `tests/fixtures/debian-package/`: the targets debian-package.yml runs; `make package` builds a one-file package for
+  `OS_VERSION` with `dpkg-deb` and puts `bin/`, with the stand-in `ih-s3-reprepro`, first on the job's `PATH`.
 - `tests/fixtures/terraform-root/`: the root configuration the drift self-tests plan, without AWS. Its environments
   `in-sync` and `drifted` share it and differ only in their committed state; `fetches-main`, in sync, fetches `main`
   from origin in its `make plan`, and checks that git has the checkout's token; `version-at-root`, in sync, has no

@@ -1,0 +1,103 @@
+---
+# A Python library's CI: `make bootstrap`, `make lint` and `make test`, on each Python version of a matrix.
+#
+# It replaces the python-CI.yml of infrahouse-core and pytest-infrahouse, which ran actions/checkout and
+# actions/setup-python by tag. pytest-infrahouse's also set up Terraform and assumed its tester role for its tests, and
+# ran its install and lint commands inline, which its `make bootstrap` and `make lint` run. README.md has both callers.
+#
+# The workflow asks for no permissions of its own: its job has the caller's. A caller grants `contents: read`, and
+# `id-token: write` too when it passes role-arn. infrahouse-core's tests need no AWS, so its token can't mint an OIDC
+# token, as today. Concurrency stays in the caller: pytest-infrahouse's keeps its group.
+#
+# Each library keeps its runner: infrahouse-core's ubuntu-24.04 is the default, and pytest-infrahouse's caller passes
+# ubuntu-latest (Ubuntu 26.04 today) as runs-on.
+#
+# The checks are named "<caller job> / Python <version>", one per version.
+name: Python CI
+
+on:  # yamllint disable-line rule:truthy
+  workflow_call:
+    inputs:
+      python-versions:
+        description: The Python versions to test on, a JSON list, for example '["3.12", "3.13"]'.
+        type: string
+        required: true
+      terraform-version:
+        description: >-
+          A Terraform version for hashicorp/setup-terraform, for the tests: a version, a constraint or "latest".
+          The default, "", sets up none.
+        type: string
+        default: ""
+      role-arn:
+        description: >-
+          An IAM role for the tests, assumed through the job's OIDC token after `make lint`, so `make bootstrap` and
+          `make lint` run without AWS credentials. The default, "", assumes none. The caller must grant
+          id-token: write.
+        type: string
+        default: ""
+      aws-region:
+        description: The role session's region. Only with role-arn, which needs it.
+        type: string
+        default: ""
+      role-duration-seconds:
+        description: The role session's duration, within the role's maximum. Only with role-arn.
+        type: number
+        default: 3600
+      runs-on:
+        description: Runner labels, as JSON, as in terraform-module-ci.yml. A string, e.g. '"ubuntu-latest"', or a list.
+        type: string
+        default: '"ubuntu-24.04"'
+      working-directory:
+        description: >-
+          The library's directory, relative to the repository's root: the make targets run there.
+          The self-test's fixture needs it; a library keeps the default.
+        type: string
+        default: .
+
+jobs:
+  test:
+    name: Python ${{ matrix.python-version }}
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
+    strategy:
+      # Every version's result, not only the first failure's.
+      fail-fast: false
+      matrix:
+        python-version: ${{ fromJSON(inputs.python-versions) }}
+    defaults:
+      run:
+        working-directory: ${{ inputs.working-directory }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Set up Terraform
+        if: inputs.terraform-version != ''
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd  # v3.1.2
+        with:
+          terraform_version: ${{ inputs.terraform-version }}
+          terraform_wrapper: false
+
+      - name: Install dependencies
+        run: make bootstrap
+
+      - name: Lint
+        run: make lint
+
+      - name: Configure AWS credentials
+        if: inputs.role-arn != ''
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708  # v5.1.1
+        with:
+          role-to-assume: ${{ inputs.role-arn }}
+          role-session-name: python-ci
+          aws-region: ${{ inputs.aws-region }}
+          role-duration-seconds: ${{ inputs.role-duration-seconds }}
+
+      - name: Test
+        run: make test

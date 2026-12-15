@@ -5,7 +5,9 @@ MANAGED_WORKFLOWS ?= .github/workflows/vuln-scanner-pr.yml
 PYTHON_FILES ?= scripts tests/test_check_action_pins.py tests/test_release.py tests/test_terraform_drift.py \
 	tests/test_module_zero_config.py tests/github_script.py tests/test_module_templates.py \
 	tests/test_terraform_module_review.py tests/test_service_workflows.py tests/conftest.py \
-	tests/test_terraform_module_ci.py tests/fixtures/terraform-module/ci_env.py tests/fixtures/terraform-module/tests
+	tests/test_terraform_module_ci.py tests/fixtures/terraform-module/ci_env.py tests/fixtures/terraform-module/tests \
+	tests/test_trivy.py tests/test_python_ci.py tests/fixtures/python-package/step_env.py \
+	tests/fixtures/python-package/src tests/fixtures/python-package/tests
 # The drift fixture's environments: the plans of in-sync, fetches-main and version-at-root have no changes,
 # drifted's has.
 DRIFT_FIXTURE := tests/fixtures/terraform-root/environments
@@ -35,8 +37,9 @@ test:  ## Test the pin check, the release script, and the shared workflows' step
 	pytest -v
 
 .PHONY: test-fixture
-test-fixture:  ## Run the fixtures' targets: the module's, the docs build, the drift plans (needs terraform)
+test-fixture:  ## Run the fixtures' targets: the module's, the library's, the docs build, the drift plans
 	$(MAKE) -C tests/fixtures/terraform-module bootstrap lint test
+	$(MAKE) -C tests/fixtures/python-package bootstrap lint test
 	$(MAKE) -C tests/fixtures/docs bootstrap build
 	$(MAKE) -C $(DRIFT_FIXTURE)/in-sync expect-no-changes
 	$(MAKE) -C $(DRIFT_FIXTURE)/drifted expect-changes
@@ -70,6 +73,7 @@ clean:  ## Remove caches and the fixture's files
 	find . -type d -name __pycache__ -not -path "./.venv/*" -exec rm -rf {} +
 	rm -rf .pytest_cache
 	$(MAKE) -C tests/fixtures/terraform-module clean
+	$(MAKE) -C tests/fixtures/python-package clean
 	$(MAKE) -C tests/fixtures/docs clean
 	$(MAKE) -C $(DRIFT_FIXTURE)/in-sync clean
 	$(MAKE) -C $(DRIFT_FIXTURE)/drifted clean

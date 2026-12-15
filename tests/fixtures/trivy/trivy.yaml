@@ -1,0 +1,6 @@
+---
+# The trivy self-test's configuration, shaped as a module repository's trivy.yaml: skipped/ holds a resource that
+# fails a check, so the self-test passes only if Trivy reads this file. Directories are relative to the scanned one.
+scan:
+  skip-dirs:
+    - skipped

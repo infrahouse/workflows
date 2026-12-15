@@ -295,6 +295,37 @@ jobs:
           done <<< "$EXPECTED"
           exit "$status"
 
+  # Trivy on its fixture, with the fixture's trivy.yaml: skipped/ holds a resource that fails a check, which the
+  # configuration skips, and scanned/ one that passes. Green only if Trivy read the configuration; without it, the
+  # failed check fails the job.
+  trivy:
+    uses: ./.github/workflows/trivy.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: tests/fixtures/trivy
+
+  # Trivy on a directory without a trivy.yaml, as in a module that has none: Trivy's defaults, and the resource passes.
+  trivy-without-config:
+    uses: ./.github/workflows/trivy.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: tests/fixtures/trivy/scanned
+
+  # Python CI on its fixture library, on two Python versions, on the default runner (ubuntu-24.04), with Terraform but
+  # without a role: there is none for this repository. The fixture's step_env.py fails a step that has AWS credentials
+  # or a token, or another python3 than setup-python's, and the test step if terraform isn't .terraform-version's
+  # version.
+  python-ci:
+    uses: ./.github/workflows/python-ci.yml
+    permissions:
+      contents: read
+    with:
+      python-versions: '["3.12", "3.13"]'
+      terraform-version: 1.16.4  # .terraform-version's, which the fixture's test step expects
+      working-directory: tests/fixtures/python-package
+
   # yamllint, actionlint, the pin check and its tests: `make lint test`, as on a workstation.
   workflow-lint:
     runs-on: ubuntu-latest

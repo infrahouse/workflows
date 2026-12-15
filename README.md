@@ -851,7 +851,7 @@ terraform-aws-openvpn's skips `portal`, the Docker image's source, instead of `*
 
 ### `python-ci.yml`
 
-A Python library's CI on GitHub's `ubuntu-24.04` runners: for each version in `python-versions`,
+A Python library's CI on GitHub's runners, `ubuntu-24.04` by default: for each version in `python-versions`,
 `actions/setup-python`, then `make bootstrap`, `make lint` and `make test` in the library's directory. With
 `terraform-version` it sets up Terraform first (`hashicorp/setup-terraform`, without its wrapper). With `role-arn` it
 assumes the role through the job's OIDC token after `make lint`, so only `make test` has AWS credentials; the session
@@ -859,7 +859,9 @@ is named `python-ci`. A version's failure doesn't cancel the others. The jobs ar
 
 It replaces the `python-CI.yml` of infrahouse-core and pytest-infrahouse. pytest-infrahouse's ran `pip install -e .`,
 `black --check` and `isort --check-only` inline, which its `make bootstrap` and `make lint` run, and assumed its role
-before anything else. infrahouse-core's stopped every version at the first one's failure.
+before anything else. infrahouse-core's stopped every version at the first one's failure. Each keeps its runner:
+infrahouse-core's `ubuntu-24.04` is the default, and pytest-infrahouse's caller passes `ubuntu-latest`, which is
+Ubuntu 26.04 today.
 
 **Permissions:** none of its own: its job has the caller's. A caller grants `contents: read`, and `id-token: write`
 too when it passes `role-arn`.
@@ -873,6 +875,7 @@ too when it passes `role-arn`.
 | `role-arn` | string | `""` | A role for `make test`, assumed through the job's OIDC token; `""` assumes none. |
 | `aws-region` | string | `""` | The role session's region, which a role needs. |
 | `role-duration-seconds` | number | `3600` | The role session's duration, within the role's maximum. |
+| `runs-on` | string | `'"ubuntu-24.04"'` | Runner labels as JSON, as in module CI: a string, or a list. |
 | `working-directory` | string | `.` | The library's directory. A library's caller keeps the default. |
 
 infrahouse-core's `.github/workflows/python-CI.yml`:
@@ -895,7 +898,7 @@ jobs:
       python-versions: '["3.11", "3.12", "3.13"]'
 ```
 
-pytest-infrahouse's, with Terraform and its tester role for the tests, and its concurrency group:
+pytest-infrahouse's, with Terraform and its tester role for the tests, its runner and its concurrency group:
 
 ```yaml
 ---
@@ -922,6 +925,7 @@ jobs:
       role-arn: arn:aws:iam::303467602807:role/pytest-tester
       aws-region: us-west-2
       role-duration-seconds: 43200
+      runs-on: '"ubuntu-latest"'
 ```
 
 The checks are `python / Python <version>`; the hand-written workflows' were `check (<version>)` in infrahouse-core
@@ -1049,7 +1053,7 @@ The modules' Trivy scan and the libraries' CI run on fixtures. `trivy` scans
 which fails a check: the job fails if Trivy doesn't read the file. `trivy-without-config` scans `scanned/`, which has
 no `trivy.yaml`, as a module without one. `python-ci` runs the make targets of
 [`tests/fixtures/python-package`](tests/fixtures/python-package), a one-function library, on Python 3.12 and 3.13,
-with the Terraform version of this repository's `.terraform-version`. Its targets run
+on the default runner, with the Terraform version of this repository's `.terraform-version`. Its targets run
 [`step_env.py`](tests/fixtures/python-package/step_env.py) first, which fails a step that has AWS credentials or a
 GitHub token, a checkout that kept its token, or another `python3` than setup-python's, and the test step if
 `terraform` isn't that version. The role can't run here, as no role trusts this repository; it first runs in

@@ -9,6 +9,9 @@
 # `id-token: write` too when it passes role-arn. infrahouse-core's tests need no AWS, so its token can't mint an OIDC
 # token, as today. Concurrency stays in the caller: pytest-infrahouse's keeps its group.
 #
+# Each library keeps its runner: infrahouse-core's ubuntu-24.04 is the default, and pytest-infrahouse's caller passes
+# ubuntu-latest (Ubuntu 26.04 today) as runs-on.
+#
 # The checks are named "<caller job> / Python <version>", one per version.
 name: Python CI
 
@@ -40,6 +43,10 @@ on:  # yamllint disable-line rule:truthy
         description: The role session's duration, within the role's maximum. Only with role-arn.
         type: number
         default: 3600
+      runs-on:
+        description: Runner labels, as JSON, as in terraform-module-ci.yml. A string, e.g. '"ubuntu-latest"', or a list.
+        type: string
+        default: '"ubuntu-24.04"'
       working-directory:
         description: >-
           The library's directory, relative to the repository's root: the make targets run there.
@@ -50,7 +57,7 @@ on:  # yamllint disable-line rule:truthy
 jobs:
   test:
     name: Python ${{ matrix.python-version }}
-    runs-on: ubuntu-24.04
+    runs-on: ${{ fromJSON(inputs.runs-on) }}
     strategy:
       # Every version's result, not only the first failure's.
       fail-fast: false

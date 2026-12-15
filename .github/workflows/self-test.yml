@@ -313,9 +313,10 @@ jobs:
     with:
       working-directory: tests/fixtures/trivy/scanned
 
-  # Python CI on its fixture library, on two Python versions, with Terraform, as pytest-infrahouse calls it but without
-  # a role: there is none for this repository. The fixture's step_env.py fails a step that has AWS credentials or a
-  # token, or another python3 than setup-python's, and the test step if terraform isn't .terraform-version's version.
+  # Python CI on its fixture library, on two Python versions, on the default runner (ubuntu-24.04), with Terraform but
+  # without a role: there is none for this repository. The fixture's step_env.py fails a step that has AWS credentials
+  # or a token, or another python3 than setup-python's, and the test step if terraform isn't .terraform-version's
+  # version.
   python-ci:
     uses: ./.github/workflows/python-ci.yml
     permissions:

@@ -85,6 +85,13 @@ class Workflow:
         return yaml.safe_load(block.group(1))
 
     @property
+    def readme_blocks(self) -> List[dict]:
+        """Every YAML block in the workflow's README section, up to the next heading, parsed, in order."""
+        text = README.read_text(encoding="utf-8")
+        section = re.split(r"\n##+ ", text[text.index(f"### `{self._path.name}`") :])[0]
+        return [yaml.safe_load(block) for block in re.findall(r"```yaml\n(.*?)```", section, re.DOTALL)]
+
+    @property
     def triggers(self) -> dict:
         """The ``on`` mapping. PyYAML reads the key ``on`` as ``True``."""
         return self._workflow[True]

@@ -18,7 +18,6 @@ from pathlib import Path
 from typing import Dict, List
 
 import pytest
-import yaml
 
 from test_module_templates import README, ROOT, WORKFLOWS, WORKING_DIRECTORY, Workflow
 
@@ -37,17 +36,6 @@ STEPS = [
 ]
 
 
-def readme_callers() -> List[dict]:
-    """
-    The callers in the workflow's README section: every YAML block in it, parsed.
-
-    :return: infrahouse-core's caller, then pytest-infrahouse's.
-    """
-    text = README.read_text(encoding="utf-8")
-    section = re.split(r"\n##+ ", text[text.index(f"### `{PYTHON_CI}`") :])[0]
-    return [yaml.safe_load(block) for block in re.findall(r"```yaml\n(.*?)```", section, re.DOTALL)]
-
-
 # --- The workflow ---
 
 
@@ -57,13 +45,17 @@ def test_is_a_reusable_workflow_only():
 
 
 def test_inputs():
-    """The versions, required; Terraform and the role, off by default; the directory, for the self-test."""
+    """
+    The versions, required; Terraform and the role, off by default; the runner, infrahouse-core's by default; the
+    directory, for the self-test.
+    """
     assert Workflow.shared(PYTHON_CI).inputs == {
         "python-versions": {"description": None, "type": "string", "required": True},
         "terraform-version": {"description": None, "type": "string", "default": ""},
         "role-arn": {"description": None, "type": "string", "default": ""},
         "aws-region": {"description": None, "type": "string", "default": ""},
         "role-duration-seconds": {"description": None, "type": "number", "default": 3600},
+        "runs-on": {"description": None, "type": "string", "default": '"ubuntu-24.04"'},
         "working-directory": WORKING_DIRECTORY,
     }
 
@@ -85,11 +77,11 @@ def test_asks_for_no_permissions():
 
 
 def test_job():
-    """One job per version, named by it, on GitHub's Ubuntu 24.04 runners, every version to the end."""
+    """One job per version, named by it, on the caller's runner, every version to the end."""
     job = Workflow.shared(PYTHON_CI).jobs["test"]
     assert list(Workflow.shared(PYTHON_CI).jobs) == ["test"]
     assert job["name"] == "Python ${{ matrix.python-version }}"
-    assert job["runs-on"] == "ubuntu-24.04"
+    assert job["runs-on"] == "${{ fromJSON(inputs.runs-on) }}"
     assert job["strategy"] == {
         "fail-fast": False,
         "matrix": {"python-version": "${{ fromJSON(inputs.python-versions) }}"},
@@ -149,10 +141,12 @@ def test_role_only_with_an_arn():
 
 def test_readme_has_both_callers():
     """infrahouse-core's, then pytest-infrahouse's."""
-    assert len(readme_callers()) == 2
+    assert len(Workflow.shared(PYTHON_CI).readme_blocks) == 2
 
 
-@pytest.mark.parametrize("caller", readme_callers(), ids=["infrahouse-core", "pytest-infrahouse"])
+@pytest.mark.parametrize(
+    "caller", Workflow.shared(PYTHON_CI).readme_blocks, ids=["infrahouse-core", "pytest-infrahouse"]
+)
 def test_readme_caller_triggers_and_versions(caller: dict):
     """On pull requests to main, one job that calls the workflow at v1, its versions a JSON list of strings."""
     assert caller[True] == {"pull_request": {"branches": ["main"]}}
@@ -165,16 +159,16 @@ def test_readme_caller_triggers_and_versions(caller: dict):
 
 
 def test_readme_infrahouse_core_caller():
-    """Its versions only, reading the repository: no role, so no OIDC token, and no Terraform."""
-    caller = readme_callers()[0]
+    """Its versions only, reading the repository: no role, so no OIDC token, no Terraform, the default runner."""
+    caller = Workflow.shared(PYTHON_CI).readme_blocks[0]
     assert caller["permissions"] == {"contents": "read"}
     assert caller["jobs"]["python"]["with"] == {"python-versions": '["3.11", "3.12", "3.13"]'}
     assert "concurrency" not in caller
 
 
 def test_readme_pytest_infrahouse_caller():
-    """Its tester role, region and session, Terraform, its versions, and its concurrency group, as today."""
-    caller = readme_callers()[1]
+    """Its tester role, region and session, Terraform, its versions, runner and concurrency group, as today."""
+    caller = Workflow.shared(PYTHON_CI).readme_blocks[1]
     assert caller["permissions"] == {"contents": "read", "id-token": "write"}
     assert caller["concurrency"] == {"group": "aws-control", "cancel-in-progress": False}
     assert caller["jobs"]["python"]["with"] == {
@@ -183,6 +177,7 @@ def test_readme_pytest_infrahouse_caller():
         "role-arn": "arn:aws:iam::303467602807:role/pytest-tester",
         "aws-region": "us-west-2",
         "role-duration-seconds": 43200,
+        "runs-on": '"ubuntu-latest"',
     }
 
 

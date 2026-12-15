@@ -41,18 +41,23 @@ The design is "Design: pinning GitHub Actions in one place (SEC-46 slice 6)", at
 | [`secrets-scanner.yml`](#secrets-scanneryml) | a service's `secrets-scanner.yml` |
 | [`vulnerability-scanner-service.yml`](#vulnerability-scanner-serviceyml) | a service's `vuln-scanner-pr.yml` |
 | [`slack-notify-failure.yml`](#slack-notify-failureyml) | the drift wrapper's `notify_on_failure` job |
+| [`trivy.yml`](#trivyyml) | a module's hand-written `trivy.yml` |
+| [`python-ci.yml`](#python-ciyml) | a Python library's `python-CI.yml` |
 
 The two scanners replace the templates of the same names in github-control's `modules/plain-repo/files/`. The drift
 workflow replaces github-control's `modules/service-repo/templates/terraform-drift.yml`, and is the one drift workflow
 of the `terraform_aws` repositories, which have none today (IH-217). The five module workflows replace the templates
 of the same names in `modules/plain-repo/files/` (the review's is `terraform-review.yml`). The last three replace
 the service repositories' templates in `modules/service-repo/templates/`: `secrets-scanner.yml`,
-`vuln-scanner-pr.yml`, and the drift wrapper's Slack job.
+`vuln-scanner-pr.yml`, and the drift wrapper's Slack job. `trivy.yml` and `python-ci.yml` replace hand-written
+workflows, not templates: the `trivy.yml` of three modules, and the `python-CI.yml` of infrahouse-core and
+pytest-infrahouse.
 
 Only module CI, the review and the Slack notification read secrets: each an explicit list of optional ones, given to
 the steps that need it by name. Module CI's caller passes them with `secrets: inherit`; the review's and the
 notification's callers pass their one secret by name. A caller must grant at least the permissions a workflow lists;
-the workflow can't use more than the caller grants. Concurrency stays in the caller.
+the workflow can't use more than the caller grants. `python-ci.yml` lists none: its job has the caller's, so only a
+caller that passes a role grants `id-token: write`. Concurrency stays in the caller.
 
 A job in a called workflow reports its check as `<caller job> / <called job>`, for example
 `terraform / Terraform Test`. A repository's required checks change when it starts calling a shared workflow.
@@ -792,6 +797,136 @@ notify_on_failure:
 
 The check is `Notify #infra slack on failure / Post to Slack`; the template's is `Notify #infra slack on failure`.
 
+### `trivy.yml`
+
+Trivy's misconfiguration scan (`trivy config`) over a module, with the module's `trivy.yaml`, on `ubuntu-latest`:
+`aquasecurity/trivy-action` v0.36.0, which installs Trivy v0.70.0, as the hand-written `trivy.yml` of
+terraform-aws-bookstack, terraform-aws-kibana and terraform-aws-openvpn ran it by tag. A finding fails the job; a
+`#trivy:ignore` comment next to a resource suppresses one. The job is named `Trivy`.
+
+**Permissions:** `contents: read`.
+
+**Secrets:** none.
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `working-directory` | `.` | The directory to scan, with its `trivy.yaml`. A module's caller keeps the default. |
+
+A module repository's `.github/workflows/trivy.yml`:
+
+```yaml
+---
+name: Trivy Scan
+
+on:  # yamllint disable-line rule:truthy
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  trivy:
+    uses: infrahouse/workflows/.github/workflows/trivy.yml@v1
+```
+
+The check is `trivy / Trivy`; the hand-written workflow's was `trivy`. Neither is required.
+
+The three workflows differed only in the action's `skip-dirs`, which move into the repository's `trivy.yaml`. Trivy
+reads it from the scanned directory, and the directories in it are relative to that one. Without a `trivy.yaml`,
+Trivy runs with its defaults. terraform-aws-bookstack's and terraform-aws-kibana's:
+
+```yaml
+---
+# test_data is a test fixture, site is generated MkDocs output and **/.terraform holds child modules owned by their
+# own repositories.
+scan:
+  skip-dirs:
+    - test_data
+    - site
+    - "**/.terraform"
+```
+
+terraform-aws-openvpn's skips `portal`, the Docker image's source, instead of `**/.terraform`.
+
+### `python-ci.yml`
+
+A Python library's CI on GitHub's `ubuntu-24.04` runners: for each version in `python-versions`,
+`actions/setup-python`, then `make bootstrap`, `make lint` and `make test` in the library's directory. With
+`terraform-version` it sets up Terraform first (`hashicorp/setup-terraform`, without its wrapper). With `role-arn` it
+assumes the role through the job's OIDC token after `make lint`, so only `make test` has AWS credentials; the session
+is named `python-ci`. A version's failure doesn't cancel the others. The jobs are named `Python <version>`.
+
+It replaces the `python-CI.yml` of infrahouse-core and pytest-infrahouse. pytest-infrahouse's ran `pip install -e .`,
+`black --check` and `isort --check-only` inline, which its `make bootstrap` and `make lint` run, and assumed its role
+before anything else. infrahouse-core's stopped every version at the first one's failure.
+
+**Permissions:** none of its own: its job has the caller's. A caller grants `contents: read`, and `id-token: write`
+too when it passes `role-arn`.
+
+**Secrets:** none.
+
+| Input | Type | Default | Description |
+| --- | --- | --- | --- |
+| `python-versions` | string | required | The versions to test on, a JSON list: `'["3.12", "3.13"]'`. |
+| `terraform-version` | string | `""` | A version, a constraint or `latest` for `setup-terraform`; `""` sets up none. |
+| `role-arn` | string | `""` | A role for `make test`, assumed through the job's OIDC token; `""` assumes none. |
+| `aws-region` | string | `""` | The role session's region, which a role needs. |
+| `role-duration-seconds` | number | `3600` | The role session's duration, within the role's maximum. |
+| `working-directory` | string | `.` | The library's directory. A library's caller keeps the default. |
+
+infrahouse-core's `.github/workflows/python-CI.yml`:
+
+```yaml
+---
+name: Python Continuous Integration
+
+on:  # yamllint disable-line rule:truthy
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    uses: infrahouse/workflows/.github/workflows/python-ci.yml@v1
+    with:
+      python-versions: '["3.11", "3.12", "3.13"]'
+```
+
+pytest-infrahouse's, with Terraform and its tester role for the tests, and its concurrency group:
+
+```yaml
+---
+name: Python Continuous Integration
+
+on:  # yamllint disable-line rule:truthy
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: aws-control
+  cancel-in-progress: false
+
+jobs:
+  python:
+    uses: infrahouse/workflows/.github/workflows/python-ci.yml@v1
+    with:
+      python-versions: '["3.10", "3.11", "3.12", "3.13"]'
+      terraform-version: latest
+      role-arn: arn:aws:iam::303467602807:role/pytest-tester
+      aws-region: us-west-2
+      role-duration-seconds: 43200
+```
+
+The checks are `python / Python <version>`; the hand-written workflows' were `check (<version>)` in infrahouse-core
+and `test (<version>)` in pytest-infrahouse. None is required.
+
 ## Self-tests
 
 [`.github/workflows/self-test.yml`](.github/workflows/self-test.yml) runs on every pull request, Renovate's
@@ -822,6 +957,9 @@ tests the commit under review. It uses no AWS role and no secrets.
 | `docs / Build Documentation` | The documentation build on `tests/fixtures/docs`; on pull requests only. |
 | `release / Changelog` | git-cliff with the fixture module's `cliff.toml`: the commits since the last tag. |
 | `module-templates-skipped` | Checks that docs' deploy, the release, the review and the notification were skipped. |
+| `trivy / Trivy` | Trivy on `tests/fixtures/trivy`, which passes only with its `trivy.yaml`. |
+| `trivy-without-config / Trivy` | Trivy on `tests/fixtures/trivy/scanned`, which has no `trivy.yaml`. |
+| `python-ci / Python 3.12`, `python-ci / Python 3.13` | Python CI on `tests/fixtures/python-package`, with Terraform. |
 | `workflow-lint` | `make lint test`: yamllint, actionlint, the pin check, black, pylint, pytest. |
 
 The module CI jobs check each step's variables: the fixture's targets run
@@ -906,6 +1044,19 @@ inputs, secrets, runners and permissions, that the TruffleHog image is the actio
 scripts with stand-ins for `ih-github` and `semgrep`, the Slack payload as the action reads it, and that the token
 goes to the post step only.
 
+The modules' Trivy scan and the libraries' CI run on fixtures. `trivy` scans
+[`tests/fixtures/trivy`](tests/fixtures/trivy), whose `trivy.yaml` skips `skipped/`, a log group without a KMS key,
+which fails a check: the job fails if Trivy doesn't read the file. `trivy-without-config` scans `scanned/`, which has
+no `trivy.yaml`, as a module without one. `python-ci` runs the make targets of
+[`tests/fixtures/python-package`](tests/fixtures/python-package), a one-function library, on Python 3.12 and 3.13,
+with the Terraform version of this repository's `.terraform-version`. Its targets run
+[`step_env.py`](tests/fixtures/python-package/step_env.py) first, which fails a step that has AWS credentials or a
+GitHub token, a checkout that kept its token, or another `python3` than setup-python's, and the test step if
+`terraform` isn't that version. The role can't run here, as no role trusts this repository; it first runs in
+pytest-infrahouse's caller pull request. [`tests/test_trivy.py`](tests/test_trivy.py) and
+[`tests/test_python_ci.py`](tests/test_python_ci.py), in `workflow-lint`, check both workflows' inputs, permissions
+and steps (the role only after `make lint`), the callers above, the fixtures, and `step_env.py` against stand-ins.
+
 The pin check, [`scripts/check_action_pins.py`](scripts/check_action_pins.py), runs over `.github/` and fails on any
 `uses:` that isn't local (`./...`, without `..`) or a full commit SHA with a `# vX.Y.Z` comment. It skips
 `.github/workflows/vuln-scanner-pr.yml`, which github-control pushes here and pins itself.
@@ -918,7 +1069,8 @@ make lint test
 make test-fixture
 ```
 
-`make lint` needs `actionlint` and `make test` `node`; `make test-fixture` needs `terraform`.
+`make lint` needs `actionlint` and `make test` `node`; `make test-fixture` needs `terraform` and Python 3.10 or later as
+`python3`.
 
 ## Adding a workflow, an action or a secret
 

@@ -25,13 +25,14 @@ ticket SEC-46; [README.md](README.md) documents each workflow's inputs, secrets 
 make bootstrap          # Install the Python dependencies (in a virtualenv)
 make lint               # yamllint, actionlint, the pin check, black, pylint
 make test               # Test the pin check, the release script, module CI's and CD's and the drift workflow's steps
-make test-fixture       # Run the fixture module's bootstrap, lint and test; plan the drift fixture's environments
+make test-fixture       # Run the fixture module's and library's bootstrap, lint and test; plan the drift fixtures
 make format             # black and terraform fmt
 make release-minor      # A maintainer's promotion (also release-patch, release-major); see RELEASING.md
 make clean              # Remove caches and the fixture's files
 ```
 
-`make lint` needs `actionlint` on the `PATH`; `make test-fixture` needs `terraform`.
+`make lint` needs `actionlint` on the `PATH`; `make test-fixture` needs `terraform`, and Python 3.10 or later as
+`python3`.
 
 ## Layout
 
@@ -52,6 +53,11 @@ make clean              # Remove caches and the fixture's files
   the review and the notification never run in the self-tests: their own conditions skip them, and
   `module-templates-skipped` asserts it. Their tests are in `tests/test_module_templates.py` and, for the review's
   steps, `tests/test_terraform_module_review.py`; both run github-script steps with `node` (`tests/github_script.py`).
+- `.github/workflows/trivy.yml`, `python-ci.yml`: hand-written workflows that more than one repository ran (SEC-46
+  slice 6): three modules' Trivy scan, with each module's `trivy.yaml`, and infrahouse-core's and pytest-infrahouse's
+  CI. `python-ci.yml` asks for no permissions: its job has the caller's, and only a caller with a role grants
+  `id-token: write`. The role can't run in the self-tests. Their tests are in `tests/test_trivy.py` and
+  `tests/test_python_ci.py`.
 - `.github/workflows/self-test.yml`: the self-tests.
 - `scripts/check_action_pins.py`: the pin check; its tests are in `tests/test_check_action_pins.py`.
 - `scripts/release.py`: the `make release-*` targets' promotion; its tests are in `tests/test_release.py`.
@@ -64,6 +70,11 @@ make clean              # Remove caches and the fixture's files
 - `tests/fixtures/checkov/`: the Checkov self-test's log group, which fails one check that its `.checkov.yml` skips.
   Nothing initializes it.
 - `tests/fixtures/docs/`: the one-page MkDocs project the docs self-test builds.
+- `tests/fixtures/trivy/`: the Trivy self-tests' resources. Its `trivy.yaml` skips `skipped/`, which fails a check;
+  `scanned/` passes, and has no `trivy.yaml`. Nothing initializes them.
+- `tests/fixtures/python-package/`: the one-function library the python-ci self-test runs. Its `step_env.py` checks
+  each step in a job: no AWS credentials or token, setup-python's `python3`, and in the test step, Terraform at
+  `.terraform-version`'s version.
 - `tests/fixtures/terraform-root/`: the root configuration the drift self-tests plan, without AWS. Its environments
   `in-sync` and `drifted` share it and differ only in their committed state; `fetches-main`, in sync, fetches `main`
   from origin in its `make plan`, and checks that git has the checkout's token; `version-at-root`, in sync, has no

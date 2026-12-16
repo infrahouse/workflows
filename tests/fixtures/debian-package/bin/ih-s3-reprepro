@@ -1,0 +1,38 @@
+#!/usr/bin/env bash
+# A stand-in for infrahouse-toolkit's ih-s3-reprepro, so the debian-package self-test runs debian-package.yml's real
+# publish step without publishing anything. The fixture's `make package` puts this directory first on the job's PATH,
+# before infrahouse-toolkit's. It fails unless it is called as the publish step must call it for the job's codename:
+# the default region, the codename's bucket and packager secrets, includedeb, and one package built for that codename.
+# With no role, the job must have no AWS credentials either.
+set -euo pipefail
+
+echo "ih-s3-reprepro stand-in ($0) called with: $*"
+fail() {
+    echo "ih-s3-reprepro stand-in: $*" >&2
+    exit 1
+}
+
+[ "$#" -eq 11 ] || fail "expected 11 arguments, got $#"
+codename="${10}"
+package="${11}"
+expected=(
+    --aws-region us-west-1
+    --bucket "infrahouse-release-${codename}"
+    --gpg-key-secret-id "packager-key-${codename}"
+    --gpg-passphrase-secret-id "packager-passphrase-${codename}"
+    includedeb
+    "$codename"
+)
+[ "${*:1:10}" = "${expected[*]}" ] || fail "expected '${expected[*]} <package>'"
+
+case "$(basename "$package")" in
+    "debian-package-fixture_0.1.0~${codename}_all.deb") ;;
+    *) fail "expected the package built for ${codename}, debian-package-fixture_0.1.0~${codename}_all.deb" ;;
+esac
+[ -f "$package" ] || fail "no such file: $package"
+[ "$(head -c 7 "$package")" = '!<arch>' ] || fail "$package isn't a Debian package (an ar archive)"
+
+for name in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN; do
+    [ -z "${!name:-}" ] || fail "$name is set, but the self-test assumes no role"
+done
+echo "ih-s3-reprepro stand-in: nothing published"

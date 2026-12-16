@@ -1,0 +1,12 @@
+# The python-cd self-test's fixture: a name and version that PyPI has (infrahouse-core 0.1.0), so python-cd.yml builds
+# it, reads the name and version from the wheel, finds them on PyPI and publishes nothing. The self-test passes no
+# token either.
+[build-system]
+requires = ["setuptools ~= 84.2"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "infrahouse-core"
+version = "0.1.0"
+description = "The python-cd self-test's fixture. Never published: PyPI has this version."
+requires-python = ">=3.10"

@@ -326,6 +326,51 @@ jobs:
       terraform-version: 1.16.4  # .terraform-version's, which the fixture's test step expects
       working-directory: tests/fixtures/python-package
 
+  # Python CD on its fixture, which builds infrahouse-core 0.1.0: a version PyPI has, so the build, the metadata and
+  # the PyPI check run, and the upload is skipped. No token is passed either, so nothing could be published. The
+  # check's other answers are tested in workflow-lint (tests/test_python_cd.py).
+  python-cd:
+    uses: ./.github/workflows/python-cd.yml
+    permissions:
+      contents: read
+    with:
+      working-directory: tests/fixtures/python-cd
+
+  # The fixture's image, built and tagged, without a role: the login and the push are skipped, and the build had no
+  # credentials to use.
+  ecr-public-image:
+    uses: ./.github/workflows/ecr-public-image.yml
+    permissions:
+      id-token: write  # the called workflow asks for it; with an empty role-arn nothing uses it
+      contents: read
+    with:
+      context: tests/fixtures/ecr-public-image
+      image: self-test
+      role-arn: ""
+
+  # The fixture's package, built and not published, as puppet-code's CI calls the workflow: the InfraHouse APT
+  # repository, `sudo make bootstrap`, the publishing tools and `make package`, for the default codename.
+  debian-package:
+    uses: ./.github/workflows/debian-package.yml
+    permissions:
+      contents: read  # the build-only caller's: the workflow asks for none of its own
+    with:
+      package: build/debian-package-fixture_*.deb
+      publish: false
+      working-directory: tests/fixtures/debian-package
+
+  # The fixture's package, built for two codenames and published without a role: the real publish step runs against
+  # the fixture's stand-in ih-s3-reprepro, which `make package` puts first on the PATH, and which fails unless it gets
+  # the default region, the codename's bucket and secrets, and the package built for that codename.
+  debian-package-publish:
+    uses: ./.github/workflows/debian-package.yml
+    permissions:
+      contents: read  # no role, so no OIDC token: a publishing caller grants id-token: write too
+    with:
+      package: build/debian-package-fixture_*.deb
+      codenames: '["jammy", "noble"]'
+      working-directory: tests/fixtures/debian-package
+
   # yamllint, actionlint, the pin check and its tests: `make lint test`, as on a workstation.
   workflow-lint:
     runs-on: ubuntu-latest

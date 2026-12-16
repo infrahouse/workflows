@@ -7,3 +7,8 @@ tf.plan
 .terraform.tfstate.lock.info
 # The docs fixture's built site (make test-fixture)
 site/
+# The publishing fixtures' builds: the Debian package's (make package) and the library's (python -m build)
+tests/fixtures/debian-package/build/
+tests/fixtures/python-cd/dist/
+tests/fixtures/python-cd/build/
+*.egg-info/

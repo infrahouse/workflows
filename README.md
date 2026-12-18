@@ -451,9 +451,7 @@ in `working-directory`:
 The job's `GITHUB_TOKEN` goes to two steps only, `ih-plan publish` and the hook's comment: no `make` target has it.
 
 It replaces the hand-written `terraform-CI.yml` of the `terraform_aws` repositories and github-control's generated CI
-of the service repositories, which differed in their runner labels (some asked for `self-hosted` only), Python (3.13,
-some in setup-python's interpreter), their init (`make init` or `terraform init`), their timeouts (5 to 20 minutes),
-and the steps that had the job's token (all of them).
+of the service repositories.
 
 **Permissions:** `id-token: write`, `contents: read`, `pull-requests: write`.
 

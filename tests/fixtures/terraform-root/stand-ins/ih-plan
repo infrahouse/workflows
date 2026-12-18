@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# The stand-in ih-plan of the Terraform root CI self-tests, which the root-plain and root-env environments' make
+# bootstrap puts first on the job's PATH, as a caller's bootstrap installs infrahouse-toolkit. It publishes and stores
+# nothing. It fails unless it is called as terraform-root-ci.yml must call it:
+#
+# - publish, with the job's GITHUB_TOKEN, the run's repository and pull request, plan.stdout and plan.stderr;
+# - upload, without GITHUB_TOKEN or AWS credentials, with the self-tests' state manager role and the key of this
+#   environment and pull request: plans/<pull request>.plan without an env, plans/<env>/<pull request>.plan with one,
+#   and the hook artifacts' .hook-artifacts.tar.gz beside it.
+set -euo pipefail
+
+# The role the self-tests pass as state-manager-role-arn, in AWS's example account: no such role exists.
+STATE_MANAGER_ROLE_ARN="arn:aws:iam::123456789012:role/self-test-state-manager"
+
+fail() {
+    echo "ih-plan stand-in: $*" >&2
+    exit 1
+}
+
+pull_request="$(python3 -c 'import json, os; print(json.load(open(os.environ["GITHUB_EVENT_PATH"]))
+                   .get("pull_request", {}).get("number", ""))')"
+[[ "$pull_request" =~ ^[0-9]+$ ]] || fail "the run's event has no pull request: '$pull_request'"
+prefix="plans/${TF_VAR_environment:+$TF_VAR_environment/}$pull_request"
+
+case "${1:-}" in
+    publish)
+        [[ $# -eq 5 ]] || fail "publish takes the repository, the pull request and two files, got: $*"
+        [[ "$2" == "$GITHUB_REPOSITORY" ]] || fail "published to '$2', not $GITHUB_REPOSITORY"
+        [[ "$3" == "$pull_request" ]] || fail "published on pull request '$3', not $pull_request"
+        [[ "$4" == plan.stdout && "$5" == plan.stderr ]] || fail "published '$4' and '$5', not plan.stdout plan.stderr"
+        [[ -s plan.stdout ]] || fail "plan.stdout is missing or empty"
+        [[ -f plan.stderr ]] || fail "plan.stderr is missing"
+        [[ -n "${GITHUB_TOKEN:-}" ]] || fail "publish has no GITHUB_TOKEN, which it needs for the comment"
+        echo "ih-plan stand-in: would publish plan.stdout and plan.stderr on $2#$3, nothing published"
+        ;;
+    --aws-assume-role-arn)
+        [[ $# -eq 5 && "$3" == upload ]] || fail "expected --aws-assume-role-arn <role> upload --key-name=<key> <file>"
+        [[ "$2" == "$STATE_MANAGER_ROLE_ARN" ]] || fail "assumed '$2', not $STATE_MANAGER_ROLE_ARN"
+        [[ -z "${GITHUB_TOKEN:-}" ]] || fail "upload has GITHUB_TOKEN, which only publish and the hook comment get"
+        for name in AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY AWS_SESSION_TOKEN; do
+            [[ -z "${!name:-}" ]] || fail "$name is set: the self-tests assume no role"
+        done
+        key="${4#--key-name=}"
+        file="$5"
+        case "$key" in
+            "$prefix.plan")
+                [[ "$file" == tf.plan ]] || fail "uploaded '$file' as $key, not tf.plan"
+                ;;
+            "$prefix.hook-artifacts.tar.gz")
+                [[ "$file" == "$RUNNER_TEMP/hook-artifacts.tar.gz" ]] || fail "uploaded '$file' as $key"
+                ;;
+            *)
+                fail "the key '$key' is neither $prefix.plan nor $prefix.hook-artifacts.tar.gz"
+                ;;
+        esac
+        [[ -s "$file" ]] || fail "$file is missing or empty"
+        echo "ih-plan stand-in: would upload $file as $key, nothing uploaded"
+        ;;
+    *)
+        fail "terraform-root-ci.yml doesn't call: ih-plan $*"
+        ;;
+esac

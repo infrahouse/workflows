@@ -12,3 +12,7 @@ tests/fixtures/debian-package/build/
 tests/fixtures/python-cd/dist/
 tests/fixtures/python-cd/build/
 *.egg-info/
+plan.stdout
+plan.stderr
+hook-artifacts/
+tests/fixtures/terraform-root/environments/root-*/terraform.tfstate*

@@ -1,0 +1,316 @@
+---
+# Terraform root CI: the plan of a Terraform root repository's pull request (SEC-46 slice 6).
+#
+# It plans the root configuration as the repository's own CI did, publishes the plan on the pull request, and stores
+# it with the state manager's role under the pull request's number, for terraform-root-cd.yml to apply exactly that
+# plan once the pull request is merged. A terraform_aws repository's caller, at its root:
+#
+#   on:  # yamllint disable-line rule:truthy
+#     pull_request:
+#   permissions:
+#     id-token: write
+#     contents: read
+#     pull-requests: write
+#   jobs:
+#     terraform:
+#       uses: infrahouse/workflows/.github/workflows/terraform-root-ci.yml@v1
+#       with:
+#         role-arn: "arn:aws:iam::<account>:role/ih-tf-<repository>-github"
+#         state-manager-role-arn: "arn:aws:iam::<state account>:role/ih-tf-<repository>-state-manager"
+#         environment: continuous-integration
+#
+# Every action is pinned to a full commit SHA. See README.md for the inputs, the service repositories' caller, and the
+# make targets a calling repository must have.
+name: Terraform root CI
+
+on:  # yamllint disable-line rule:truthy
+  workflow_call:
+    inputs:
+      role-arn:
+        description: >-
+          The role that plans, assumed through OIDC: ih-tf-<repository>-github, or the environment's in a service
+          repository. An empty string skips the AWS credentials step.
+        type: string
+        required: true
+      state-manager-role-arn:
+        description: >-
+          The role ih-plan assumes to store the plan: the repository's state manager, in the Terraform state account.
+        type: string
+        required: true
+      environment:
+        description: >-
+          The job's deployment environment, whose OIDC subject CI's role trusts: continuous-integration, or
+          continuous-integration-<env> in a service repository. An empty string runs the job without one.
+        type: string
+        required: true
+      env:
+        description: >-
+          A service repository's environment, or empty: it sets TF_VAR_environment and the hooks' ENV, and the plan is
+          stored as plans/<env>/<pull request>.plan instead of plans/<pull request>.plan. Letters, digits, '.', '_' and
+          '-'.
+        type: string
+        default: ""
+      working-directory:
+        description: >-
+          The root configuration, relative to the repository root: where the make targets and terraform run, and
+          whose .terraform-version is read, or the repository root's if it has none. environments/<env> in a service
+          repository.
+        type: string
+        default: "."
+      aws-region:
+        description: AWS region of the role's session.
+        type: string
+        default: us-west-1
+      role-session-name:
+        description: Session name of the role, as CloudTrail records it.
+        type: string
+        default: terraform-ci
+      timeout-minutes:
+        description: Timeout of the job, in minutes.
+        type: number
+        default: 60
+      python-version:
+        description: Python for actions/setup-python; the job's packages go in a virtualenv of its own.
+        type: string
+        default: "3.14"
+
+# pull-requests: write for the plan's comment and the pre-plan hook's. A caller must grant all three.
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write
+
+jobs:
+  terraform:
+    name: Terraform Plan
+    # InfraHouse's self-hosted runners, for every caller.
+    runs-on: ["self-hosted", "Linux", "noble"]
+    environment: ${{ inputs.environment }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+
+    steps:
+      # The checkout keeps the job's GITHUB_TOKEN for git (persist-credentials, by default), as the callers' CI
+      # checkouts did: a caller's `make plan` may fetch from origin, and a private repository's fetch needs the token.
+      # The token is contents: read for git, and no step here pushes.
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+
+      # The plan is stored under the pull request's number, so CI plans pull requests only. The environment's name goes
+      # into the plan's key and into the make targets' arguments.
+      - name: Check the pull request and the environment
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PLAN_ENV: ${{ inputs.env }}
+        run: |
+          if [[ "$EVENT_NAME" != pull_request* || ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "::error::Terraform root CI plans a pull request, and this run is a $EVENT_NAME event:" \
+              "call terraform-root-ci.yml from a pull_request workflow"
+            exit 1
+          fi
+          if [[ -n "$PLAN_ENV" && ! "$PLAN_ENV" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::env must be letters, digits, '.', '_' and '-', or empty: '$PLAN_ENV'"
+            exit 1
+          fi
+          # Only a service repository's environment sets it: an empty TF_VAR_environment would set the variable to "".
+          if [[ -n "$PLAN_ENV" ]]; then
+            echo "TF_VAR_environment=$PLAN_ENV" >> "$GITHUB_ENV"
+          fi
+
+      - name: Configure AWS Credentials
+        if: inputs.role-arn != ''
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708  # v5.1.1
+        with:
+          role-to-assume: ${{ inputs.role-arn }}
+          role-session-name: ${{ inputs.role-session-name }}
+          aws-region: ${{ inputs.aws-region }}
+
+      # The working directory's .terraform-version, a link included, or without one the repository root's, which the
+      # service repositories' environments use. A link that leads nowhere fails rather than falls back.
+      # setup-terraform installs the latest Terraform for an empty version, so anything but one exact version fails.
+      - name: Read the Terraform version
+        id: terraform-version
+        run: |
+          version_file="$PWD/.terraform-version"
+          if [[ ! -e "$version_file" && ! -L "$version_file" ]]; then
+            version_file="$GITHUB_WORKSPACE/.terraform-version"
+          fi
+          if [[ ! -f "$version_file" ]]; then
+            echo "::error::No readable .terraform-version, in $PWD/.terraform-version or, without one there," \
+              "at the repository root, $GITHUB_WORKSPACE/.terraform-version. One must hold one exact Terraform" \
+              "version, such as 1.16.4"
+            exit 1
+          fi
+          version="$(cat "$version_file")"
+          if [[ ! "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "::error::$version_file must hold one exact Terraform version, such as 1.16.4"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # Without the wrapper, which would keep what terraform prints, the plan included, as step outputs.
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd  # v3.1.2
+        with:
+          terraform_version: ${{ steps.terraform-version.outputs.version }}
+          terraform_wrapper: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      # The self-hosted runners are reused from job to job, and setup-python's interpreter is shared by every job on
+      # one: the caller's packages go in a virtualenv under RUNNER_TEMP, which the runner empties after every job.
+      - name: Create the job's virtualenv
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      # It installs the caller's packages, infrahouse-toolkit's ih-plan among them.
+      - name: Setup Python Environment
+        run: make bootstrap
+
+      - name: Code Style Check
+        run: make lint
+
+      # The optional targets: `make test` (a repository's own tests) and the pre-plan hook. make -n exits 2 both when
+      # there is no rule and when a makefile is broken; only the first skips the target. GNU make before 4 opens the
+      # target's quote with a backquote.
+      - name: Detect the optional targets
+        id: targets
+        run: |
+          for target in test pre-plan; do
+            output="enabled_${target//-/_}"
+            if probe=$(LC_ALL=C make -n "$target" 2>&1); then
+              echo "$target: found the $target target"
+              echo "$output=true" >> "$GITHUB_OUTPUT"
+            elif grep -qE "No rule to make target [\`']$target'\." <<< "$probe"; then
+              echo "$target: no $target target, nothing to run"
+              echo "$output=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "$probe"
+              exit 1
+            fi
+          done
+
+      - name: Test
+        if: steps.targets.outputs.enabled_test == 'true'
+        run: make test
+
+      - name: Terraform Init
+        run: terraform init -input=false
+
+      - name: Terraform Validate
+        run: terraform validate -no-color
+
+      # The pre-plan hook: what it leaves in hook-artifacts/ is stored next to the plan, and restored before CD's
+      # pre-apply hook.
+      - name: Pre-plan Hook
+        if: steps.targets.outputs.enabled_pre_plan == 'true'
+        env:
+          HOOK_PR_NUMBER: ${{ github.event.pull_request.number }}
+          HOOK_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HOOK_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HOOK_REPOSITORY: ${{ github.repository }}
+          PLAN_ENV: ${{ inputs.env }}
+        run: make pre-plan ENV="$PLAN_ENV"
+
+      # The hook's hook-artifacts/comment.md, posted on the pull request, or updating this environment's comment from
+      # an earlier run.
+      - name: Post Pre-plan Hook Comment
+        if: steps.targets.outputs.enabled_pre_plan == 'true'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          COMMENT_MARKER: "<!-- service-repo-hook:${{ inputs.env }} -->"
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: |
+          if [[ ! -f hook-artifacts/comment.md ]]; then
+            echo "pre-plan wrote no hook-artifacts/comment.md, nothing to post"
+            exit 0
+          fi
+
+          # The log keeps the full text, which a truncated comment points to. Workflow commands in it don't run.
+          stop_token=$(openssl rand -hex 16)
+          echo "::group::hook-artifacts/comment.md"
+          echo "::stop-commands::$stop_token"
+          cat hook-artifacts/comment.md
+          echo
+          echo "::$stop_token::"
+          echo "::endgroup::"
+
+          # GitHub refuses a comment over 65,536 characters.
+          log_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT"
+          jq -n \
+            --rawfile comment hook-artifacts/comment.md \
+            --arg marker "$COMMENT_MARKER" \
+            --arg log_url "$log_url" \
+            '($marker + "\n" + $comment) as $body
+            | ("\n\n---\n\n**Truncated:** this comment is over the 65,536-character limit of a GitHub comment."
+              + " The full text is in the [job log](" + $log_url + "), in the step \"Post Pre-plan Hook Comment\".")
+              as $note
+            | {body: (if ($body | length) > 65536 then $body[:(65536 - ($note | length))] + $note else $body end)}' \
+            > "$RUNNER_TEMP/hook-comment.json"
+
+          comments="repos/$GITHUB_REPOSITORY/issues/$PR_NUMBER/comments"
+          comment_ids=$(
+            gh api --paginate "$comments" \
+              --jq '.[] | select(.user.login == "github-actions[bot]")
+                | select(.body | startswith(env.COMMENT_MARKER)) | .id'
+          )
+          read -r comment_id <<< "$comment_ids" || true
+          if [[ -n "$comment_id" ]]; then
+            echo "Updating the pre-plan hook comment $comment_id"
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/issues/comments/$comment_id" \
+              --input "$RUNNER_TEMP/hook-comment.json" --jq '.html_url'
+          else
+            echo "Posting the pre-plan hook comment"
+            gh api --method POST "$comments" --input "$RUNNER_TEMP/hook-comment.json" --jq '.html_url'
+          fi
+
+      # The caller's plan: `make plan` runs terraform init itself, and writes the plan as tf.plan and what terraform
+      # printed as plan.stdout and plan.stderr. TF_INPUT=false: a variable without a value fails the plan at once,
+      # instead of waiting until the timeout.
+      - name: Terraform Plan
+        env:
+          TF_INPUT: "false"
+        run: |
+          # The runners are reused: never publish or store what an earlier job left as this run's.
+          rm -f tf.plan plan.stdout plan.stderr
+          make plan
+
+      - name: Publish the plan
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+        run: ih-plan publish "$GITHUB_REPOSITORY" "$PR_NUMBER" plan.stdout plan.stderr
+
+      - name: Upload Terraform Plan
+        env:
+          STATE_MANAGER_ROLE_ARN: ${{ inputs.state-manager-role-arn }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PLAN_ENV: ${{ inputs.env }}
+        run: |
+          key="plans/${PLAN_ENV:+$PLAN_ENV/}$PR_NUMBER.plan"
+          ih-plan --aws-assume-role-arn "$STATE_MANAGER_ROLE_ARN" upload --key-name="$key" tf.plan
+
+      # Stored with the plan, so that CD's pre-apply gets what this run's pre-plan reviewed. A re-run replaces it.
+      - name: Upload Hook Artifacts
+        if: steps.targets.outputs.enabled_pre_plan == 'true'
+        env:
+          STATE_MANAGER_ROLE_ARN: ${{ inputs.state-manager-role-arn }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PLAN_ENV: ${{ inputs.env }}
+        run: |
+          mkdir -p hook-artifacts
+          tar -czf "$RUNNER_TEMP/hook-artifacts.tar.gz" -C hook-artifacts .
+          tar -tvzf "$RUNNER_TEMP/hook-artifacts.tar.gz"
+          key="plans/${PLAN_ENV:+$PLAN_ENV/}$PR_NUMBER.hook-artifacts.tar.gz"
+          ih-plan --aws-assume-role-arn "$STATE_MANAGER_ROLE_ARN" upload --key-name="$key" \
+            "$RUNNER_TEMP/hook-artifacts.tar.gz"

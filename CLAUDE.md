@@ -41,6 +41,12 @@ make clean              # Remove caches and the fixture's files
   the caller's CI does and sets `drift` from `ih-plan has-changes`; on `main` with drift, `config-drift-pr` runs
   `ih-github config-drift-pr` in the caller's `config-drift` environment. Its tests are in
   `tests/test_terraform_drift.py`.
+- `.github/workflows/terraform-root-ci.yml`, `terraform-root-cd.yml`: the CI and CD of every Terraform root repository
+  (SEC-46 slice 6): CI plans a pull request, publishes the plan and stores it with the state manager's role under
+  `plans/[<env>/]<pull request>.plan`; CD, for a merged pull request only, applies exactly that plan and removes it.
+  The callers' `make` targets do the work, `ih-plan` comes from their `make bootstrap`, and the job's `GITHUB_TOKEN`
+  goes to `ih-plan publish` and the pre-plan hook's comment only. Their tests, the handoff from CI to CD end to end
+  with a real `terraform`, are in `tests/test_terraform_root.py`.
 - `.github/workflows/vulnerability-scanner-public.yml`, `vulnerability-scanner-private.yml`: the OSV scanner for public
   repositories, and `ih-github scan` on the self-hosted runners for private ones.
 - `.github/workflows/secrets-scanner.yml`, `vulnerability-scanner-service.yml`, `slack-notify-failure.yml`: the
@@ -86,10 +92,13 @@ make clean              # Remove caches and the fixture's files
 - `tests/fixtures/ecr-public-image/`: an image of one file, from scratch.
 - `tests/fixtures/debian-package/`: the targets debian-package.yml runs; `make package` builds a one-file package for
   `OS_VERSION` with `dpkg-deb` and puts `bin/`, with the stand-in `ih-s3-reprepro`, first on the job's `PATH`.
-- `tests/fixtures/terraform-root/`: the root configuration the drift self-tests plan, without AWS. Its environments
-  `in-sync` and `drifted` share it and differ only in their committed state; `fetches-main`, in sync, fetches `main`
-  from origin in its `make plan`, and checks that git has the checkout's token; `version-at-root`, in sync, has no
-  `.terraform-version`, so the drift check reads the repository root's.
+- `tests/fixtures/terraform-root/`: the root configuration the drift and Terraform root self-tests plan, without AWS.
+  Its environments `in-sync` and `drifted` share it and differ only in their committed state; `fetches-main`, in sync,
+  fetches `main` from origin in its `make plan`, and checks that git has the checkout's token; `version-at-root`, in
+  sync, has no `.terraform-version`, so the drift check reads the repository root's. `root-plain` (no `env`) and
+  `root-env` (with the hooks and a smoke test) are the root CI and CD's: their `make bootstrap` puts `stand-ins/`,
+  whose `ih-plan` checks CI's calls and stores nothing, first on the `PATH`; the drift environments put `bin/`, whose
+  `ih-plan` is a decoy that fails. Every target fails if it has `GITHUB_TOKEN`.
 - `.terraform-version`: the drift fixture's Terraform version, at the repository root for `version-at-root`; the
   fixture's `.terraform-version` links to it.
 

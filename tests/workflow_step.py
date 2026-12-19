@@ -1,6 +1,7 @@
 """
 A shared workflow's step, run outside a job: its script, as the runner runs it, with stand-in commands first on the
-PATH and a GITHUB_OUTPUT and GITHUB_PATH of its own. The publishing workflows' tests use it.
+PATH and a GITHUB_OUTPUT, GITHUB_PATH and GITHUB_ENV of its own. The publishing and Terraform root workflows' tests
+use it.
 """
 
 import os
@@ -31,6 +32,8 @@ class WorkflowStep:
         self._output.touch()
         self._path = directory / "github_path"
         self._path.touch()
+        self._env = directory / "github_env"
+        self._env.touch()
 
     # --- Public properties ---
 
@@ -38,6 +41,12 @@ class WorkflowStep:
     def directory(self) -> Path:
         """The steps' working directory."""
         return self._directory
+
+    @property
+    def exported(self) -> Dict[str, str]:
+        """What the steps wrote to GITHUB_ENV, by name: the variables of the steps after them."""
+        lines = self._env.read_text(encoding="utf-8").splitlines()
+        return dict(line.split("=", 1) for line in lines)
 
     @property
     def outputs(self) -> Dict[str, str]:
@@ -67,7 +76,7 @@ class WorkflowStep:
         Run a step's script as the runner does: bash, or python for a ``shell: python`` step.
 
         :param name: The step's name.
-        :param env: The step's variables, besides PATH, HOME, GITHUB_OUTPUT and GITHUB_PATH.
+        :param env: The step's variables, besides PATH, HOME, GITHUB_OUTPUT, GITHUB_PATH and GITHUB_ENV.
         :param cwd: Where it runs, by default the steps' directory.
         :return: The finished process, its output captured.
         """
@@ -87,6 +96,7 @@ class WorkflowStep:
                 "HOME": str(self._directory),
                 "GITHUB_OUTPUT": str(self._output),
                 "GITHUB_PATH": str(self._path),
+                "GITHUB_ENV": str(self._env),
                 **(env or {}),
             },
             capture_output=True,

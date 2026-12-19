@@ -31,6 +31,8 @@ The design is "Design: pinning GitHub Actions in one place (SEC-46 slice 6)", at
 | [`terraform-module-ci.yml`](#terraform-module-ciyml) | a module's `terraform-CI.yml` |
 | [`terraform-module-cd.yml`](#terraform-module-cdyml) | a module's `terraform-CD.yml` |
 | [`terraform-drift.yml`](#terraform-driftyml) | the service repositories' `terraform-drift.yml` |
+| [`terraform-root-ci.yml`](#terraform-root-ciyml) | a Terraform root repository's `terraform-CI.yml` |
+| [`terraform-root-cd.yml`](#terraform-root-cdyml) | a Terraform root repository's `terraform-CD.yml` |
 | [`vulnerability-scanner-public.yml`](#vulnerability-scanner-publicyml) | `vuln-scanner-pr-public.yml` |
 | [`vulnerability-scanner-private.yml`](#vulnerability-scanner-privateyml) | `vuln-scanner-pr-private.yml` |
 | [`checkov.yml`](#checkovyml) | a module's `checkov.yml` |
@@ -49,13 +51,15 @@ The design is "Design: pinning GitHub Actions in one place (SEC-46 slice 6)", at
 
 The two scanners replace the templates of the same names in github-control's `modules/plain-repo/files/`. The drift
 workflow replaces github-control's `modules/service-repo/templates/terraform-drift.yml`, and is the one drift workflow
-of the `terraform_aws` repositories, which have none today (IH-217). The five module workflows replace the templates
-of the same names in `modules/plain-repo/files/` (the review's is `terraform-review.yml`). The last three replace
-the service repositories' templates in `modules/service-repo/templates/`: `secrets-scanner.yml`,
-`vuln-scanner-pr.yml`, and the drift wrapper's Slack job. The rest replace hand-written workflows, not templates:
-`trivy.yml` the `trivy.yml` of three modules, `python-ci.yml` and `python-cd.yml` the `python-CI.yml` and
-`python-CD.yml` of infrahouse-core and pytest-infrahouse, `ecr-public-image.yml` the image CD of two modules, and
-`debian-package.yml` the CD of three Debian packages and puppet-code's CI.
+of the `terraform_aws` repositories, which have none today (IH-217). The Terraform root pair replaces the
+`terraform_aws` repositories' hand-written CI and CD and the service repositories' generated ones
+(`modules/service-repo/templates/`). The five module workflows replace the templates of the same names in
+`modules/plain-repo/files/` (the review's is `terraform-review.yml`). The last three replace the service repositories'
+templates in `modules/service-repo/templates/`: `secrets-scanner.yml`, `vuln-scanner-pr.yml`, and the drift wrapper's
+Slack job. The rest replace hand-written workflows, not templates: `trivy.yml` the `trivy.yml` of three modules,
+`python-ci.yml` and `python-cd.yml` the `python-CI.yml` and `python-CD.yml` of infrahouse-core and pytest-infrahouse,
+`ecr-public-image.yml` the image CD of two modules, and `debian-package.yml` the CD of three Debian packages and
+puppet-code's CI.
 
 Only module CI, the review, the Slack notification and Python CD read secrets: each an explicit list of optional ones,
 given to the steps that need it by name. Module CI's caller passes them with `secrets: inherit`; the others' callers
@@ -413,6 +417,249 @@ jobs:
 ```
 
 The checks are `<caller job> / Terraform Drift Detection` and `<caller job> / Open or update the drift pull request`.
+
+### `terraform-root-ci.yml`
+
+A Terraform root repository's CI, for every pull request: it plans the root configuration, publishes the plan on the
+pull request, and stores it under the pull request's number, for [`terraform-root-cd.yml`](#terraform-root-cdyml) to
+apply exactly that plan once the pull request is merged. The `terraform_aws` repositories call it once, for the root
+configuration at the repository's root; the service repositories once per environment, with `env`. The job is named
+`Terraform Plan`.
+
+On `["self-hosted", "Linux", "noble"]`, for every caller, in the caller's deployment environment (`environment`), and
+in `working-directory`:
+
+1. checkout, which keeps the job's `GITHUB_TOKEN` for git, as the callers' checkouts did, so that `make plan` can
+   fetch from origin; a check that the run is a pull request's, and that `env` is letters, digits, `.`, `_` and `-`,
+   which sets `TF_VAR_environment` to it (an empty `env` leaves it unset);
+2. the role through OIDC (`role-arn`, `role-session-name`, `aws-region`; `""` skips it);
+3. Terraform from `.terraform-version`, in `working-directory` or else at the repository root, as the drift workflow
+   reads it, without setup-terraform's wrapper; Python `python-version` in a virtualenv of the job's;
+4. `make bootstrap`, `make lint`, then `make test` if the repository has the target;
+5. `terraform init -input=false`, `terraform validate -no-color`;
+6. the pre-plan hook, if the repository has `pre-plan`: `make pre-plan ENV=<env>` with `HOOK_PR_NUMBER`,
+   `HOOK_BASE_SHA`, `HOOK_HEAD_SHA` and `HOOK_REPOSITORY`; its `hook-artifacts/comment.md`, if any, is posted on the
+   pull request behind a marker per environment, updating that environment's comment from an earlier run;
+7. `make plan` with `TF_INPUT=false`, after removing any `tf.plan`, `plan.stdout` and `plan.stderr` an earlier job
+   left on the runner;
+8. `ih-plan publish <repository> <pull request> plan.stdout plan.stderr`, the plan's comment;
+9. `ih-plan --aws-assume-role-arn <state-manager-role-arn> upload --key-name=<key> tf.plan`, where the key is
+   `plans/<pull request>.plan`, or `plans/<env>/<pull request>.plan` with an `env`; and the hook's
+   `hook-artifacts/`, as `<key without .plan>.hook-artifacts.tar.gz`, if there is a pre-plan hook.
+
+`ih-plan` is the caller's: `make bootstrap` installs infrahouse-toolkit. Every input reaches a script through `env`.
+The job's `GITHUB_TOKEN` goes to two steps only, `ih-plan publish` and the hook's comment: no `make` target has it.
+
+It replaces the hand-written `terraform-CI.yml` of the `terraform_aws` repositories and github-control's generated CI
+of the service repositories.
+
+**Permissions:** `id-token: write`, `contents: read`, `pull-requests: write`.
+
+**Secrets:** none. The job's own `GITHUB_TOKEN` publishes the plan.
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `role-arn` | required | The role that plans, through OIDC. `""` skips the AWS step. |
+| `state-manager-role-arn` | required | The role `ih-plan` assumes to store the plan: the repository's state manager. |
+| `environment` | required | The job's deployment environment, the one the role trusts. `""` runs without one. |
+| `env` | `""` | A service repository's environment: `TF_VAR_environment`, the hooks' `ENV`, the plan's key. |
+| `working-directory` | `.` | The root configuration: the make targets, terraform, `.terraform-version`. |
+| `aws-region` | `us-west-1` | Region of the role's session. |
+| `role-session-name` | `terraform-ci` | Session name of the role, as CloudTrail records it. |
+| `timeout-minutes` | `60` | The job's timeout. |
+| `python-version` | `"3.14"` | Python for `actions/setup-python`. |
+
+#### What a calling repository must have
+
+1. **The make targets**, in `working-directory`: `bootstrap`, which installs the repository's Python packages,
+   infrahouse-toolkit among them, into the job's virtualenv (`VIRTUAL_ENV`, first on the `PATH`); `lint`; `plan`,
+   which runs `terraform init` itself, saves the plan as `tf.plan` and what terraform printed as `plan.stdout` and
+   `plan.stderr`; and, for CD, `apply`, which applies `tf.plan`. Optional: `test`, `pre-plan`, `pre-apply`, `smoke`.
+   None of them gets the job's `GITHUB_TOKEN`.
+2. **`.terraform-version`**, with one exact version, in `working-directory` or at the repository root, as for the
+   drift workflow.
+3. **The roles:** `role-arn`, trusting the job's OIDC subject,
+   `repo:infrahouse/<repository>:environment:<environment>`, and allowed to assume `state-manager-role-arn`, which
+   reads and writes the plans' bucket.
+4. **The deployment environment**, which github-control creates.
+5. **A caller workflow** on `pull_request` that grants the three permissions, and, where CI and CD must not run at
+   once, a `concurrency` group with `cancel-in-progress: false`: concurrency stays in the caller. A caller with a
+   matrix sets `fail-fast: false`: a Terraform run must never be cancelled, which would leave its state locked.
+
+#### Callers
+
+A `terraform_aws` repository's `.github/workflows/terraform-CI.yml`, one root configuration at the repository's root:
+
+```yaml
+---
+name: Terraform CI
+
+on:  # yamllint disable-line rule:truthy
+  pull_request:
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write
+
+jobs:
+  terraform:
+    uses: infrahouse/workflows/.github/workflows/terraform-root-ci.yml@v1
+    with:
+      role-arn: "arn:aws:iam::<account>:role/ih-tf-<repository>-github"
+      state-manager-role-arn: "arn:aws:iam::<state account>:role/ih-tf-<repository>-state-manager"
+      environment: continuous-integration
+      role-session-name: github-action-<repository>-ci
+```
+
+A service repository's, one plan per environment. `ROLE_GITHUB`, `ROLE_STATE_MANAGER` and `AWS_DEFAULT_REGION` are
+repository variables that github-control sets, JSON maps by environment:
+
+```yaml
+---
+name: "Terraform CI"
+
+on:  # yamllint disable-line rule:truthy
+  pull_request:
+
+permissions:
+  id-token: write
+  contents: read
+  pull-requests: write
+
+concurrency:
+  group: terraform
+  cancel-in-progress: false
+
+jobs:
+  plan:
+    strategy:
+      fail-fast: false
+      matrix:
+        env: ["production", "staging"]
+    uses: infrahouse/workflows/.github/workflows/terraform-root-ci.yml@v1
+    with:
+      role-arn: ${{ fromJSON(vars.ROLE_GITHUB)[matrix.env] }}
+      state-manager-role-arn: ${{ fromJSON(vars.ROLE_STATE_MANAGER)[matrix.env] }}
+      environment: continuous-integration-${{ matrix.env }}
+      env: ${{ matrix.env }}
+      working-directory: environments/${{ matrix.env }}
+      aws-region: ${{ fromJSON(vars.AWS_DEFAULT_REGION)[matrix.env] }}
+      role-session-name: github-actions-${{ matrix.env }}
+```
+
+The checks are `terraform / Terraform Plan` and `plan (<env>) / Terraform Plan`, instead of `Terraform Plan` and
+`Terraform Plan <env>`: a repository's required check is renamed when it switches.
+
+### `terraform-root-cd.yml`
+
+A Terraform root repository's CD, for a merged pull request: it applies exactly the plan
+[`terraform-root-ci.yml`](#terraform-root-ciyml) stored for that pull request, then removes it. The job is named
+`Terraform Apply`, and its own condition is `github.event.pull_request.merged`, besides the caller's.
+
+The same runner, environment, checkout, role, Terraform and Python as CI, then:
+
+1. `make bootstrap`;
+2. `ih-plan --aws-assume-role-arn <state-manager-role-arn> download <key> tf.plan`, the key CI stored, after removing
+   any `tf.plan` an earlier job left: without a stored plan the download fails and nothing is applied;
+3. `terraform init -input=false`, `terraform validate -no-color`;
+4. if the repository has `pre-apply`: the hook's artifacts from CI, restored into a fresh `hook-artifacts/`, then
+   `make pre-apply ENV=<env>` with the same `HOOK_*` variables as CI's pre-plan;
+5. `make apply`, with `TF_INPUT=false`;
+6. `ih-plan … remove <key>`, and the hook artifacts' key too if the repository has `pre-plan` or `pre-apply`;
+7. `make smoke ENV=<env>`, if the repository has `smoke`.
+
+No step has the job's `GITHUB_TOKEN`. A service repository applies its environments in deploy orders, one caller job
+per order, each `needs` the one before, so production is applied only after the environments before it succeeded.
+
+**Permissions:** `id-token: write`, `contents: read`.
+
+**Secrets:** none.
+
+Its inputs are CI's, with the default `role-session-name` `terraform-cd` and `timeout-minutes` `120`; `environment`
+is CD's deployment environment, such as `live`, `production` or `live-<env>`, and `role-arn` the role that applies.
+
+A `terraform_aws` repository's `.github/workflows/terraform-CD.yml`:
+
+```yaml
+---
+name: Terraform CD
+
+on:  # yamllint disable-line rule:truthy
+  pull_request:
+    types:
+      - closed
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  apply:
+    if: github.event.pull_request.merged
+    uses: infrahouse/workflows/.github/workflows/terraform-root-cd.yml@v1
+    with:
+      role-arn: "arn:aws:iam::<account>:role/ih-tf-<repository>-github"
+      state-manager-role-arn: "arn:aws:iam::<state account>:role/ih-tf-<repository>-state-manager"
+      environment: live
+      role-session-name: github-action-<repository>-cd
+```
+
+A service repository's, staging, then production:
+
+```yaml
+---
+name: "Terraform CD"
+
+on:  # yamllint disable-line rule:truthy
+  pull_request:
+    types:
+      - closed
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: terraform
+  cancel-in-progress: false
+
+jobs:
+  deploy-order-0:
+    if: github.event.pull_request.merged
+    strategy:
+      fail-fast: false
+      matrix:
+        env: ["staging"]
+    uses: infrahouse/workflows/.github/workflows/terraform-root-cd.yml@v1
+    with:
+      role-arn: ${{ fromJSON(vars.ROLE_GITHUB)[matrix.env] }}
+      state-manager-role-arn: ${{ fromJSON(vars.ROLE_STATE_MANAGER)[matrix.env] }}
+      environment: live-${{ matrix.env }}
+      env: ${{ matrix.env }}
+      working-directory: environments/${{ matrix.env }}
+      aws-region: ${{ fromJSON(vars.AWS_DEFAULT_REGION)[matrix.env] }}
+      role-session-name: github-actions-${{ matrix.env }}
+
+  deploy-order-1:
+    if: github.event.pull_request.merged
+    needs: ["deploy-order-0"]
+    strategy:
+      fail-fast: false
+      matrix:
+        env: ["production"]
+    uses: infrahouse/workflows/.github/workflows/terraform-root-cd.yml@v1
+    with:
+      role-arn: ${{ fromJSON(vars.ROLE_GITHUB)[matrix.env] }}
+      state-manager-role-arn: ${{ fromJSON(vars.ROLE_STATE_MANAGER)[matrix.env] }}
+      environment: live-${{ matrix.env }}
+      env: ${{ matrix.env }}
+      working-directory: environments/${{ matrix.env }}
+      aws-region: ${{ fromJSON(vars.AWS_DEFAULT_REGION)[matrix.env] }}
+      role-session-name: github-actions-${{ matrix.env }}
+```
+
+The checks are `apply / Terraform Apply` and `deploy-order-<n> (<env>) / Terraform Apply`. None is required.
 
 ### `vulnerability-scanner-public.yml`
 
@@ -1221,6 +1468,10 @@ tests the commit under review. It uses no AWS role and no secrets.
 | `ecr-public-image / Build and Push Image` | The image of `tests/fixtures/ecr-public-image`, built and not pushed. |
 | `debian-package / Debian package (noble)` | The package of `tests/fixtures/debian-package`, built and not published. |
 | `debian-package-publish / Debian package (<codename>)` | Built for `jammy` and `noble`, and published to a stand-in. |
+| `root-ci / Terraform Plan` | Terraform root CI on the fixture's `root-plain`, via a stand-in; on pull requests only. |
+| `root-ci-env / Terraform Plan` | The same on `root-env`, with `env` and a pre-plan hook; on pull requests only. |
+| `root-cd / Terraform Apply` | Skipped: CD applies only a merged pull request. |
+| `root-cd-skipped` | Checks that `root-cd`'s apply was skipped. |
 | `workflow-lint` | `make lint test`: yamllint, actionlint, the pin check, black, pylint, pytest. |
 
 The module CI jobs check each step's variables: the fixture's targets run
@@ -1261,6 +1512,20 @@ check's script with a stand-in `curl` for PyPI's other answers ([`tests/test_pyt
 fixture's `make package` puts its `bin/` first on the job's `PATH`, so the step runs a stand-in `ih-s3-reprepro`,
 which fails unless it gets `us-west-1`, the codename's bucket and secrets, `includedeb` and the package built for that
 codename, and no AWS credentials.
+
+The Terraform root self-tests run on the drift fixture's configuration, in two more environments: `root-plain`, a
+`terraform_aws` root without `env`, and `root-env`, a service environment with the pre-plan and pre-apply hooks and
+a smoke test. Their `make bootstrap` puts [`stand-ins/ih-plan`](tests/fixtures/terraform-root/stand-ins/ih-plan)
+first on the `PATH`, which fails unless CI publishes with the job's token, this repository and the pull request, and
+uploads without the token or AWS credentials, with the self-tests' state manager role and this environment's key; it
+stores nothing. Every make target fails if it has `GITHUB_TOKEN`. CI's self-tests run on pull requests only, as CI
+plans pull requests; `root-cd` is called and skipped by CD's own condition, and `root-cd-skipped` checks it. No
+self-test names a deployment environment. [`tests/test_terraform_root.py`](tests/test_terraform_root.py), in
+`workflow-lint`, checks both workflows' inputs, permissions, steps and where the token goes, runs each step's script
+with stand-ins, and runs the handoff end to end, with the Terraform `workflow-lint` installs and a fake `ih-plan`
+whose store is a directory: CI's plan, pre-plan hook and upload of `root-env` and `root-plain`, then, in a fresh copy,
+CD's download, pre-apply hook, apply, removal and smoke test. CD applies the bytes CI stored, under the pull request's
+key, and with no stored plan it applies nothing.
 
 The drift self-tests run against [`tests/fixtures/terraform-root`](tests/fixtures/terraform-root), which plans without
 AWS: one configuration, a `terraform_data` resource (Terraform's own, no provider to download), linked from

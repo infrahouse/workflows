@@ -371,6 +371,73 @@ jobs:
       codenames: '["jammy", "noble"]'
       working-directory: tests/fixtures/debian-package
 
+  # Terraform root CI on the fixture's root-plain environment, a terraform_aws root without env, on the self-hosted
+  # runners: the real workflow, without a role or a deployment environment, plans and stores the plan through the
+  # fixture's stand-in ih-plan, which make bootstrap puts first on the PATH and which fails unless it is called with
+  # this repository, the pull request, plans/<pull request>.plan and the self-tests' state manager role. CI plans pull
+  # requests only.
+  root-ci:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/terraform-root-ci.yml
+    permissions:
+      contents: read
+      id-token: write  # the called workflow asks for it; with an empty role-arn nothing uses it
+      pull-requests: write  # the called workflow asks for it; the stand-in ih-plan posts nothing
+    with:
+      role-arn: ""
+      state-manager-role-arn: arn:aws:iam::123456789012:role/self-test-state-manager
+      environment: ""
+      working-directory: tests/fixtures/terraform-root/environments/root-plain
+
+  # The service repositories' path: env root-env, whose plan's key is plans/root-env/<pull request>.plan, and whose
+  # pre-plan hook leaves hook artifacts, which CI stores next to the plan. The hook writes no comment.md, so nothing
+  # is posted here.
+  root-ci-env:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/terraform-root-ci.yml
+    permissions:
+      contents: read
+      id-token: write  # the called workflow asks for it; with an empty role-arn nothing uses it
+      pull-requests: write  # the called workflow asks for it; the stand-in ih-plan posts nothing
+    with:
+      role-arn: ""
+      state-manager-role-arn: arn:aws:iam::123456789012:role/self-test-state-manager
+      environment: ""
+      env: root-env
+      working-directory: tests/fixtures/terraform-root/environments/root-env
+
+  # Terraform root CD, called and skipped: it applies only a merged pull request, which no self-test is.
+  # root-cd-skipped checks that it was skipped. tests/test_terraform_root.py runs the handoff from CI to CD.
+  root-cd:
+    uses: ./.github/workflows/terraform-root-cd.yml
+    permissions:
+      contents: read
+      id-token: write  # the called workflow asks for it; it never runs here
+    with:
+      role-arn: ""
+      state-manager-role-arn: arn:aws:iam::123456789012:role/self-test-state-manager
+      environment: ""
+      env: root-env
+      working-directory: tests/fixtures/terraform-root/environments/root-env
+
+  root-cd-skipped:
+    if: always() && github.event_name == 'pull_request'
+    needs: [root-cd]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read
+    steps:
+      - name: Check that the apply was skipped
+        env:
+          GH_TOKEN: ${{ github.token }}
+          JOBS: repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs
+          EXPECTED: root-cd / Terraform Apply
+        run: |
+          conclusion=$(gh api --paginate "$JOBS" --jq '.jobs[] | select(.name == env.EXPECTED) | .conclusion')
+          echo "$EXPECTED: '$conclusion', expected 'skipped'"
+          [ "$conclusion" = skipped ]
+
   # yamllint, actionlint, the pin check and its tests: `make lint test`, as on a workstation.
   workflow-lint:
     runs-on: ubuntu-latest
@@ -400,6 +467,17 @@ jobs:
           echo "${ACTIONLINT_SHA256}  ${tarball}" | sha256sum --check --strict
           tar -xzf "$tarball" actionlint
           echo "$RUNNER_TEMP/actionlint" >> "$GITHUB_PATH"
+
+      # tests/test_terraform_root.py plans, stores and applies the fixture with a real terraform, the fixture's version.
+      - name: Read the Terraform version
+        id: terraform-version
+        run: echo "version=$(cat .terraform-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd  # v3.1.2
+        with:
+          terraform_version: ${{ steps.terraform-version.outputs.version }}
+          terraform_wrapper: false
 
       - name: Install dependencies
         run: make bootstrap

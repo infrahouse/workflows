@@ -1,0 +1,264 @@
+---
+# Terraform root CD: the apply of a Terraform root repository's merged pull request (SEC-46 slice 6).
+#
+# It applies exactly the plan that terraform-root-ci.yml stored for the pull request, then removes it. A
+# terraform_aws repository's caller, at its root:
+#
+#   on:  # yamllint disable-line rule:truthy
+#     pull_request:
+#       types:
+#         - closed
+#   permissions:
+#     id-token: write
+#     contents: read
+#   jobs:
+#     apply:
+#       if: github.event.pull_request.merged
+#       uses: infrahouse/workflows/.github/workflows/terraform-root-cd.yml@v1
+#       with:
+#         role-arn: "arn:aws:iam::<account>:role/ih-tf-<repository>-github"
+#         state-manager-role-arn: "arn:aws:iam::<state account>:role/ih-tf-<repository>-state-manager"
+#         environment: live
+#
+# Every action is pinned to a full commit SHA. See README.md for the inputs, the service repositories' caller, and the
+# make targets a calling repository must have.
+name: Terraform root CD
+
+on:  # yamllint disable-line rule:truthy
+  workflow_call:
+    inputs:
+      role-arn:
+        description: >-
+          The role that applies, assumed through OIDC: ih-tf-<repository>-github, or the environment's in a service
+          repository. An empty string skips the AWS credentials step.
+        type: string
+        required: true
+      state-manager-role-arn:
+        description: >-
+          The role ih-plan assumes to fetch and remove the plan: the repository's state manager, in the Terraform state
+          account.
+        type: string
+        required: true
+      environment:
+        description: >-
+          The job's deployment environment, whose OIDC subject the role trusts: live, production, or live-<env> in a
+          service repository. An empty string runs the job without one.
+        type: string
+        required: true
+      env:
+        description: >-
+          A service repository's environment, or empty: it sets TF_VAR_environment and the hooks' ENV, and the plan is
+          read from plans/<env>/<pull request>.plan instead of plans/<pull request>.plan. Letters, digits, '.', '_' and
+          '-'.
+        type: string
+        default: ""
+      working-directory:
+        description: >-
+          The root configuration, relative to the repository root: where the make targets and terraform run, and
+          whose .terraform-version is read, or the repository root's if it has none. environments/<env> in a service
+          repository.
+        type: string
+        default: "."
+      aws-region:
+        description: AWS region of the role's session.
+        type: string
+        default: us-west-1
+      role-session-name:
+        description: Session name of the role, as CloudTrail records it.
+        type: string
+        default: terraform-cd
+      timeout-minutes:
+        description: Timeout of the job, in minutes.
+        type: number
+        default: 120
+      python-version:
+        description: Python for actions/setup-python; the job's packages go in a virtualenv of its own.
+        type: string
+        default: "3.14"
+
+permissions:
+  id-token: write
+  contents: read
+
+jobs:
+  apply:
+    name: Terraform Apply
+    # Only a merged pull request is applied, and its caller's own condition says so too.
+    if: github.event.pull_request.merged
+    # InfraHouse's self-hosted runners, for every caller.
+    runs-on: ["self-hosted", "Linux", "noble"]
+    environment: ${{ inputs.environment }}
+    timeout-minutes: ${{ inputs.timeout-minutes }}
+
+    defaults:
+      run:
+        shell: bash
+        working-directory: ${{ inputs.working-directory }}
+
+    steps:
+      # The checkout keeps the job's GITHUB_TOKEN for git (persist-credentials, by default), as the callers' CD
+      # checkouts did: a caller's `make apply` may fetch from origin. No step here pushes.
+      - name: Checkout
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+
+      - name: Check the pull request and the environment
+        env:
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PLAN_ENV: ${{ inputs.env }}
+        run: |
+          if [[ ! "$PR_NUMBER" =~ ^[0-9]+$ ]]; then
+            echo "::error::Terraform root CD applies a merged pull request's plan, and this run has no pull request"
+            exit 1
+          fi
+          if [[ -n "$PLAN_ENV" && ! "$PLAN_ENV" =~ ^[A-Za-z0-9._-]+$ ]]; then
+            echo "::error::env must be letters, digits, '.', '_' and '-', or empty: '$PLAN_ENV'"
+            exit 1
+          fi
+          # Only a service repository's environment sets it: an empty TF_VAR_environment would set the variable to "".
+          if [[ -n "$PLAN_ENV" ]]; then
+            echo "TF_VAR_environment=$PLAN_ENV" >> "$GITHUB_ENV"
+          fi
+
+      - name: Configure AWS Credentials
+        if: inputs.role-arn != ''
+        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708  # v5.1.1
+        with:
+          role-to-assume: ${{ inputs.role-arn }}
+          role-session-name: ${{ inputs.role-session-name }}
+          aws-region: ${{ inputs.aws-region }}
+
+      # The working directory's .terraform-version, a link included, or without one the repository root's, which the
+      # service repositories' environments use. A link that leads nowhere fails rather than falls back.
+      # setup-terraform installs the latest Terraform for an empty version, so anything but one exact version fails.
+      - name: Read the Terraform version
+        id: terraform-version
+        run: |
+          version_file="$PWD/.terraform-version"
+          if [[ ! -e "$version_file" && ! -L "$version_file" ]]; then
+            version_file="$GITHUB_WORKSPACE/.terraform-version"
+          fi
+          if [[ ! -f "$version_file" ]]; then
+            echo "::error::No readable .terraform-version, in $PWD/.terraform-version or, without one there," \
+              "at the repository root, $GITHUB_WORKSPACE/.terraform-version. One must hold one exact Terraform" \
+              "version, such as 1.16.4"
+            exit 1
+          fi
+          version="$(cat "$version_file")"
+          if [[ ! "$version" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]; then
+            echo "::error::$version_file must hold one exact Terraform version, such as 1.16.4"
+            exit 1
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # Without the wrapper, which would keep what terraform prints as step outputs.
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd  # v3.1.2
+        with:
+          terraform_version: ${{ steps.terraform-version.outputs.version }}
+          terraform_wrapper: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with:
+          python-version: ${{ inputs.python-version }}
+
+      # The self-hosted runners are reused from job to job, and setup-python's interpreter is shared by every job on
+      # one: the caller's packages go in a virtualenv under RUNNER_TEMP, which the runner empties after every job.
+      - name: Create the job's virtualenv
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          echo "VIRTUAL_ENV=$RUNNER_TEMP/venv" >> "$GITHUB_ENV"
+          echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"
+
+      # It installs the caller's packages, infrahouse-toolkit's ih-plan among them.
+      - name: Setup Python Environment
+        run: make bootstrap
+
+      # The plan CI stored for this pull request. Without one, ih-plan fails and nothing is applied.
+      - name: Download Terraform Plan
+        env:
+          STATE_MANAGER_ROLE_ARN: ${{ inputs.state-manager-role-arn }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PLAN_ENV: ${{ inputs.env }}
+        run: |
+          # The runners are reused: never apply a tf.plan that an earlier job left.
+          rm -f tf.plan
+          key="plans/${PLAN_ENV:+$PLAN_ENV/}$PR_NUMBER.plan"
+          ih-plan --aws-assume-role-arn "$STATE_MANAGER_ROLE_ARN" download "$key" tf.plan
+
+      - name: Terraform Init
+        run: terraform init -input=false
+
+      - name: Terraform Validate
+        run: terraform validate -no-color
+
+      # The optional targets: the hooks and the smoke test. pre-plan is detected too: CI stored hook artifacts if it
+      # exists, and "Remove Plan" removes them. make -n exits 2 both when there is no rule and when a makefile is
+      # broken; only the first skips the target. GNU make before 4 opens the target's quote with a backquote.
+      - name: Detect the optional targets
+        id: targets
+        run: |
+          for target in pre-plan pre-apply smoke; do
+            output="enabled_${target//-/_}"
+            if probe=$(LC_ALL=C make -n "$target" 2>&1); then
+              echo "$target: found the $target target"
+              echo "$output=true" >> "$GITHUB_OUTPUT"
+            elif grep -qE "No rule to make target [\`']$target'\." <<< "$probe"; then
+              echo "$target: no $target target, nothing to run"
+              echo "$output=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "$probe"
+              exit 1
+            fi
+          done
+
+      - name: Download Hook Artifacts
+        if: steps.targets.outputs.enabled_pre_apply == 'true'
+        env:
+          STATE_MANAGER_ROLE_ARN: ${{ inputs.state-manager-role-arn }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PLAN_ENV: ${{ inputs.env }}
+        run: |
+          key="plans/${PLAN_ENV:+$PLAN_ENV/}$PR_NUMBER.hook-artifacts.tar.gz"
+          ih-plan --aws-assume-role-arn "$STATE_MANAGER_ROLE_ARN" download "$key" "$RUNNER_TEMP/hook-artifacts.tar.gz"
+          # Exactly what CI's pre-plan left, nothing from the checkout.
+          rm -rf hook-artifacts
+          mkdir hook-artifacts
+          tar -xvzf "$RUNNER_TEMP/hook-artifacts.tar.gz" -C hook-artifacts
+
+      # The pre-apply hook runs before the apply, with hook-artifacts/ restored from what CI's pre-plan left.
+      - name: Pre-apply Hook
+        if: steps.targets.outputs.enabled_pre_apply == 'true'
+        env:
+          HOOK_PR_NUMBER: ${{ github.event.pull_request.number }}
+          HOOK_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HOOK_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          HOOK_REPOSITORY: ${{ github.repository }}
+          PLAN_ENV: ${{ inputs.env }}
+        run: make pre-apply ENV="$PLAN_ENV"
+
+      # The caller's apply of tf.plan. TF_INPUT=false: nothing waits for input until the timeout.
+      - name: Terraform Apply
+        env:
+          TF_INPUT: "false"
+        run: make apply
+
+      - name: Remove Plan
+        env:
+          STATE_MANAGER_ROLE_ARN: ${{ inputs.state-manager-role-arn }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PLAN_ENV: ${{ inputs.env }}
+          HAS_HOOK_ARTIFACTS: >-
+            ${{ steps.targets.outputs.enabled_pre_plan == 'true' || steps.targets.outputs.enabled_pre_apply == 'true' }}
+        run: |
+          prefix="plans/${PLAN_ENV:+$PLAN_ENV/}$PR_NUMBER"
+          ih-plan --aws-assume-role-arn "$STATE_MANAGER_ROLE_ARN" remove "$prefix.plan"
+          if [[ "$HAS_HOOK_ARTIFACTS" == "true" ]]; then
+            ih-plan --aws-assume-role-arn "$STATE_MANAGER_ROLE_ARN" remove "$prefix.hook-artifacts.tar.gz"
+          fi
+
+      - name: Smoke Test
+        if: steps.targets.outputs.enabled_smoke == 'true'
+        env:
+          PLAN_ENV: ${{ inputs.env }}
+        run: make smoke ENV="$PLAN_ENV"

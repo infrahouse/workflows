@@ -3,3 +3,9 @@ self-hosted-runner:
   # The organization's self-hosted runners carry ["self-hosted", "Linux", "noble"]; actionlint knows the first two.
   labels:
     - noble
+paths:
+  # GitHub's job.workflow_repository and job.workflow_sha, the repository and commit of the workflow file that defines
+  # the job (in a reusable workflow, the called one's), which actionlint 1.7.12 doesn't know yet.
+  .github/workflows/workflow-reference-check.yml:
+    ignore:
+      - 'property "workflow_(repository|sha)" is not defined in object type'

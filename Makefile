@@ -3,11 +3,8 @@
 # The files github-control pushes here, callers of the shared workflows at @v1 (see CLAUDE.md); the pin check skips
 # them. workflow-references.yml arrives once v1 has the workflow-reference check.
 MANAGED_WORKFLOWS ?= .github/workflows/vuln-scanner-pr.yml .github/workflows/workflow-references.yml
-# The workflow-reference check's script, formatted to 110 columns: workflow-reference-check.yml carries a copy of it,
-# indented by 10, and yamllint allows 120.
-REFERENCE_CHECK ?= scripts/check_workflow_references.py
-PYTHON_FILES ?= scripts/check_action_pins.py scripts/release.py tests/test_check_action_pins.py tests/test_release.py \
-	tests/test_terraform_drift.py tests/test_check_workflow_references.py \
+PYTHON_FILES ?= scripts tests/test_check_action_pins.py tests/test_release.py tests/test_terraform_drift.py \
+	tests/test_check_workflow_references.py \
 	tests/test_module_zero_config.py tests/github_script.py tests/test_module_templates.py \
 	tests/test_terraform_module_review.py tests/test_service_workflows.py tests/conftest.py \
 	tests/test_terraform_module_ci.py tests/fixtures/terraform-module/ci_env.py tests/fixtures/terraform-module/tests \
@@ -36,8 +33,7 @@ lint:  ## yamllint, actionlint, the pin check, black and pylint
 	actionlint
 	python scripts/check_action_pins.py $(addprefix --exclude ,$(MANAGED_WORKFLOWS)) .github
 	black --check $(PYTHON_FILES)
-	black --check --line-length 110 $(REFERENCE_CHECK)
-	pylint $(PYTHON_FILES) $(REFERENCE_CHECK)
+	pylint $(PYTHON_FILES)
 
 .PHONY: test
 test:  ## Test the pin check, the release script, and the shared workflows' steps (needs node)
@@ -73,7 +69,6 @@ release-major:  ## Release a major version (MAJOR.0.0), with a new major tag
 .PHONY: format
 format:  ## Format the Python and Terraform files
 	black $(PYTHON_FILES)
-	black --line-length 110 $(REFERENCE_CHECK)
 	terraform fmt -recursive tests/fixtures
 
 .PHONY: clean

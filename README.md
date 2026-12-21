@@ -1448,12 +1448,15 @@ own reusable workflows at any ref. A caller changed to `@main`, to a branch or t
 run that code when the pull request merges, with the caller's secrets and AWS role. Every repository's checks ruleset
 requires this check (github-control), so such a pull request can't merge.
 
-The job checks out the event's commit (a pull request's merge commit, or a merge group's), without keeping the token,
-and runs [`scripts/check_workflow_references.py`](scripts/check_workflow_references.py) from the checkout's root. It
-reads the files GitHub runs, those directly in `.github/workflows` whose names end in `.yml` or `.yaml` (in any case),
-as YAML, never as text: quoting, folding, anchors and flow mappings resolve as they do for GitHub. Each job's own
-`uses:`, a reusable-workflow call, must be one of the two forms above. A step's `uses:` is an action, which the
-allowlist and the SHA requirement cover: the check ignores it. It fails, with one line for each, on:
+The job checks out the event's commit (a pull request's merge commit, or a merge group's) into `repository/`, and
+[`scripts/check_workflow_references.py`](scripts/check_workflow_references.py) alone, from this workflow's own
+commit (`job.workflow_repository` at `job.workflow_sha`), into `workflow-reference-check/` beside it, then runs the
+script on `repository/`. The script is the code of the commit the caller's `v1` resolved to, or in the self-test the
+commit under test, and nothing in the caller's repository can stand in for it. It reads the files GitHub runs, those
+directly in `.github/workflows` whose names end in `.yml` or `.yaml` (in any case), as YAML, never as text: quoting,
+folding, anchors and flow mappings resolve as they do for GitHub. Each job's own `uses:`, a reusable-workflow call,
+must be one of the two forms above. A step's `uses:` is an action, which the allowlist and the SHA requirement cover:
+the check ignores it. It fails, with one line for each, on:
 
 - `infrahouse/workflows` at any other ref: `main`, a branch, a release tag such as `v1.9.0`, a SHA, `v1.0`,
   `refs/tags/v1`, `V1`, or `v1` with a space or a newline around it;
@@ -1474,9 +1477,13 @@ a space or a newline shows:
 
 For example, a call at `@main` ends `: infrahouse/workflows at "main", not v1`.
 
-The step's script is a copy of `scripts/check_workflow_references.py`, byte for byte, so the job runs the code of the
-commit the caller's `v1` resolved to, with no second checkout; `tests/test_check_workflow_references.py` compares the
-two. PyYAML is installed in the job's virtualenv from its wheels' SHA-256.
+Before the script's checkout, a step prints `job.workflow_repository` and `job.workflow_sha` and fails unless they are
+an `owner/repository` and a full commit SHA: an empty ref would check out the default branch's script instead. The
+step that runs the script first checks that its checkout is at `job.workflow_sha`, and runs it with `python -I`.
+Neither checkout keeps the token; the job's own token reads this public repository, a private caller's included.
+PyYAML is installed in the job's virtualenv from its wheels' SHA-256. actionlint 1.7.12 doesn't know
+`job.workflow_repository` and `job.workflow_sha` yet: [`.github/actionlint.yaml`](.github/actionlint.yaml) ignores
+that one message, in this file only.
 
 **Permissions:** `contents: read`.
 
@@ -1682,8 +1689,9 @@ here, callers at `@v1`.
 local, and github-control's scanner calls `@v1`. Its job isn't named `workflow-references`, as the callers' is, so
 once github-control pushes the caller here too, each check keeps a name of its own.
 [`tests/test_check_workflow_references.py`](tests/test_check_workflow_references.py), in `workflow-lint`, runs the
-script on fixture workflow files for every form a call can take, allowed and refused, and checks the workflow, its
-step's copy of the script, the README's caller and this self-test.
+script on fixture workflow files for every form a call can take, allowed and refused, runs the workflow's own steps
+against a git commit of the script (a commit that isn't a full SHA, a script at another commit), and checks the two
+checkouts, the README's caller and this self-test.
 
 On a workstation, in a virtualenv:
 

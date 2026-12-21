@@ -74,10 +74,11 @@ make clean              # Remove caches and the fixture's files
 - `.github/workflows/workflow-reference-check.yml`: the workflow-reference check (SEC-46 slice 6), which every
   active repository calls from github-control's `workflow-references.yml` and requires, as
   `workflow-references / check`. It fails a pull request whose workflows call a reusable workflow other than
-  `./.github/workflows/<file>` or `infrahouse/workflows/.github/workflows/<file>@v1`, exactly. Its check step's
-  script is a copy of `scripts/check_workflow_references.py`, byte for byte: edit the script, then copy it into the
-  step, each line that isn't empty indented by 10 (`tests/test_check_workflow_references.py` fails until they match).
-  The script is formatted to 110 columns (`make format`), so the copy stays within yamllint's 120.
+  `./.github/workflows/<file>` or `infrahouse/workflows/.github/workflows/<file>@v1`, exactly. It checks the
+  caller's repository out into `repository/`, and `scripts/check_workflow_references.py` alone from its own commit
+  (`job.workflow_repository` at `job.workflow_sha`, checked to be a full SHA first) into `workflow-reference-check/`,
+  and runs the one on the other: a pull request here tests its own script. actionlint 1.7.12 doesn't know the two
+  `job.workflow_*` properties: `.github/actionlint.yaml` ignores that message for this file only.
 - `.github/workflows/self-test.yml`: the self-tests.
 - `scripts/check_action_pins.py`: the pin check; its tests are in `tests/test_check_action_pins.py`.
 - `scripts/release.py`: the `make release-*` targets' promotion; its tests are in `tests/test_release.py`.

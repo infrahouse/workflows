@@ -3,8 +3,9 @@ Tests of the workflow-reference check: scripts/check_workflow_references.py, the
 (.github/workflows/workflow-reference-check.yml), its caller in README.md, and its self-test.
 
 Each test of the script writes fixture workflow files into a repository of its own, under ``tmp_path``, and runs the
-check on it: the forms a call can take, allowed and not, as GitHub reads them. The self-test runs the shared workflow
-on this repository; what a green run can't show, the refusals, is here.
+check on it: the forms a call can take, allowed and not, as GitHub reads them. The workflow's bash steps run with
+tests/workflow_step.py, against a git commit of the script. The self-test runs the shared workflow on this repository;
+what a green run can't show, the refusals, is here.
 """
 
 import os
@@ -24,6 +25,11 @@ SCRIPT = ROOT / "scripts" / "check_workflow_references.py"
 SHARED_WORKFLOW = "workflow-reference-check.yml"
 CHECK_JOB = "check"
 CHECK_STEP = "Check the reusable-workflow calls"
+OWN_COMMIT_STEP = "Read the check's own commit"
+SCRIPT_CHECKOUT_STEP = "Checkout the check's script"
+# Where the job checks out the caller's repository and the script, side by side in the workspace.
+CALLER_PATH = "repository"
+SCRIPT_PATH = "workflow-reference-check"
 # The caller's job in every repository, and the check its ruleset requires.
 CALLER_JOB = "workflow-references"
 CHECK_NAME = f"{CALLER_JOB} / {CHECK_JOB}"
@@ -497,19 +503,34 @@ def fixture_shared() -> Workflow:
     return Workflow.shared(SHARED_WORKFLOW)
 
 
-def test_step_is_the_script(shared: Workflow):
-    """The check step runs scripts/check_workflow_references.py, byte for byte."""
-    step = shared.step(CHECK_JOB, CHECK_STEP)
-    assert step["shell"] == "python"
-    assert step["run"] == SCRIPT.read_text(encoding="utf-8"), (
-        f"Copy {SCRIPT.relative_to(ROOT)} into the step '{CHECK_STEP}' of {SHARED_WORKFLOW}, after its 'run: |',"
-        " with each line that isn't empty indented by 10 spaces."
-    )
+@pytest.fixture(name="script_checkout")
+def fixture_script_checkout(tmp_path: Path) -> str:
+    """
+    The script, committed in workflow-reference-check/ of a workspace, as the second checkout leaves it.
+
+    :return: The commit's SHA.
+    """
+    checkout = tmp_path / SCRIPT_PATH
+    checkout.mkdir()
+    (checkout / "scripts").mkdir()
+    (checkout / "scripts" / SCRIPT.name).write_bytes(SCRIPT.read_bytes())
+    git = ["git", "-C", str(checkout), "-c", "user.name=test", "-c", "user.email=test@example.com"]
+    subprocess.run(git[:3] + ["init", "-q"], check=True)
+    subprocess.run(git + ["add", "."], check=True)
+    subprocess.run(git + ["commit", "-q", "-m", "the script"], check=True)
+    return subprocess.run(git + ["rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
 
 
-def test_script_fits_in_the_workflow():
-    """The script's lines, indented by 10 in the workflow, stay within yamllint's 120 columns."""
-    assert max(len(line) for line in SCRIPT.read_text(encoding="utf-8").splitlines()) <= 110
+def venv(directory: Path):
+    """
+    Point RUNNER_TEMP's virtualenv at this test's Python, which has PyYAML, as the install step leaves it.
+
+    :param directory: The directory that plays RUNNER_TEMP.
+    """
+    python = directory / "venv" / "bin" / "python"
+    python.parent.mkdir(parents=True)
+    python.write_text(f'#!/usr/bin/env bash\nexec "{sys.executable}" "$@"\n', encoding="utf-8")
+    python.chmod(0o755)
 
 
 @pytest.mark.parametrize(
@@ -517,13 +538,66 @@ def test_script_fits_in_the_workflow():
     [(call(SHARED_CALL) + call(LOCAL_CALL, "local"), 0), (call(f"{SHARED}@main"), 1)],
     ids=["allowed", "forbidden"],
 )
-def test_step_runs(tmp_path: Path, jobs: str, returncode: int):
-    """The step's script, run as the runner runs a ``shell: python`` step, from the checkout's root."""
+def test_check_step_runs_the_checked_out_script(tmp_path: Path, script_checkout: str, jobs: str, returncode: int):
+    """The check step runs the script from workflow-reference-check/ on repository/, from the workspace."""
     step = WorkflowStep(tmp_path, SHARED_WORKFLOW, CHECK_JOB)
-    repository = tmp_path / "repository"
-    write(repository, "ci.yml", workflow(jobs))
-    result = step.run(CHECK_STEP, cwd=repository)
-    assert result.returncode == returncode, result.stdout
+    write(tmp_path / CALLER_PATH, "ci.yml", workflow(jobs))
+    venv(tmp_path / "runner-temp")
+    result = step.run(CHECK_STEP, env={"WORKFLOW_SHA": script_checkout, "RUNNER_TEMP": str(tmp_path / "runner-temp")})
+    assert result.returncode == returncode, result.stdout + result.stderr
+    assert '.github/workflows/ci.yml: job "ci"' in result.stdout
+
+
+def test_check_step_refuses_a_script_at_another_commit(tmp_path: Path, script_checkout: str):
+    """A script checked out at anything but the check's own commit doesn't run."""
+    step = WorkflowStep(tmp_path, SHARED_WORKFLOW, CHECK_JOB)
+    write(tmp_path / CALLER_PATH, "ci.yml", workflow(call(SHARED_CALL)))
+    venv(tmp_path / "runner-temp")
+    other = "0" * 40
+    result = step.run(CHECK_STEP, env={"WORKFLOW_SHA": other, "RUNNER_TEMP": str(tmp_path / "runner-temp")})
+    assert result.returncode == 1
+    assert result.stdout.splitlines() == [
+        f"::error::The script was checked out at {script_checkout}, not at the check's commit {other}"
+    ]
+
+
+@pytest.mark.parametrize(
+    "repository, sha, error",
+    [
+        ("infrahouse/workflows", "", "job.workflow_sha isn't a full commit SHA: ''"),
+        ("infrahouse/workflows", "v1", "job.workflow_sha isn't a full commit SHA: 'v1'"),
+        ("infrahouse/workflows", SHA[:7], f"job.workflow_sha isn't a full commit SHA: '{SHA[:7]}'"),
+        ("infrahouse/workflows", SHA.upper(), f"job.workflow_sha isn't a full commit SHA: '{SHA.upper()}'"),
+        ("", SHA, "job.workflow_repository isn't an owner/repository: ''"),
+        ("workflows", SHA, "job.workflow_repository isn't an owner/repository: 'workflows'"),
+    ],
+    ids=["empty-sha", "tag", "short-sha", "upper-case-sha", "empty-repository", "no-owner"],
+)
+def test_own_commit_step_refuses_what_isnt_a_commit(tmp_path: Path, repository: str, sha: str, error: str):
+    """An empty or partial ref would make the script's checkout take the default branch: the job stops first."""
+    step = WorkflowStep(tmp_path, SHARED_WORKFLOW, CHECK_JOB)
+    result = step.run(OWN_COMMIT_STEP, env={"WORKFLOW_REPOSITORY": repository, "WORKFLOW_SHA": sha})
+    assert result.returncode == 1
+    assert result.stdout.splitlines()[-1] == f"::error::{error}"
+
+
+def test_own_commit_step_prints_the_commit(tmp_path: Path):
+    """A full SHA of a repository passes, and the log shows which commit's script the job runs."""
+    step = WorkflowStep(tmp_path, SHARED_WORKFLOW, CHECK_JOB)
+    result = step.run(OWN_COMMIT_STEP, env={"WORKFLOW_REPOSITORY": "infrahouse/workflows", "WORKFLOW_SHA": SHA})
+    assert result.returncode == 0, result.stdout
+    assert result.stdout.splitlines() == [f"The check: infrahouse/workflows at {SHA}"]
+
+
+def test_steps_in_order(shared: Workflow):
+    """The commit is checked before the script is checked out, and the script is checked out before it runs."""
+    names = [step.get("name") for step in shared.jobs[CHECK_JOB]["steps"]]
+    assert names.index(OWN_COMMIT_STEP) < names.index(SCRIPT_CHECKOUT_STEP) < names.index(CHECK_STEP)
+    assert shared.step(CHECK_JOB, OWN_COMMIT_STEP)["env"] == {
+        "WORKFLOW_REPOSITORY": "${{ job.workflow_repository }}",
+        "WORKFLOW_SHA": "${{ job.workflow_sha }}",
+    }
+    assert shared.step(CHECK_JOB, CHECK_STEP)["env"] == {"WORKFLOW_SHA": "${{ job.workflow_sha }}"}
 
 
 def test_workflow_takes_nothing(shared: Workflow):
@@ -544,11 +618,25 @@ def test_workflow_runs_on_the_self_hosted_runners(shared: Workflow):
     assert shared.jobs[CHECK_JOB]["runs-on"] == ["self-hosted", "Linux", "noble"]
 
 
-def test_checkout_keeps_no_credentials(shared: Workflow):
-    """The caller's repository at the event's commit, with no token left for git."""
-    checkout = shared.step(CHECK_JOB, "Checkout")
-    assert checkout["uses"].startswith("actions/checkout@")
-    assert checkout["with"] == {"persist-credentials": False}
+def test_checkouts_keep_no_credentials(shared: Workflow):
+    """
+    The caller's repository at the event's commit, in repository/; the script alone at this workflow's commit, in
+    workflow-reference-check/ beside it, which nothing in the caller's repository can reach. Neither keeps a token.
+    """
+    caller = shared.step(CHECK_JOB, "Checkout the repository")
+    script = shared.step(CHECK_JOB, SCRIPT_CHECKOUT_STEP)
+    assert caller["uses"] == script["uses"]
+    assert caller["uses"].startswith("actions/checkout@")
+    assert caller["with"] == {"path": CALLER_PATH, "persist-credentials": False}
+    assert script["with"] == {
+        "repository": "${{ job.workflow_repository }}",
+        "ref": "${{ job.workflow_sha }}",
+        "path": SCRIPT_PATH,
+        "sparse-checkout": "/scripts/check_workflow_references.py",
+        "sparse-checkout-cone-mode": False,
+        "persist-credentials": False,
+    }
+    assert "/" not in CALLER_PATH and "/" not in SCRIPT_PATH and CALLER_PATH != SCRIPT_PATH
 
 
 def test_pyyaml_is_pinned_by_hash(shared: Workflow):
@@ -559,7 +647,7 @@ def test_pyyaml_is_pinned_by_hash(shared: Workflow):
     assert all(len(item) == len("--hash=sha256:") + 64 for item in requirements[1:])
     assert len(requirements) == 3
     assert "--require-hashes --only-binary :all: --no-deps" in step["run"]
-    assert 'echo "$RUNNER_TEMP/venv/bin" >> "$GITHUB_PATH"' in step["run"]
+    assert '"$RUNNER_TEMP/venv/bin/python" -I' in shared.step(CHECK_JOB, CHECK_STEP)["run"]
 
 
 def test_readme_caller_is_the_file_github_control_pushes(tmp_path: Path, shared: Workflow):

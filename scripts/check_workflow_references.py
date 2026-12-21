@@ -25,8 +25,8 @@ Usage::
 REPOSITORY is the repository's root, by default the current directory. In GitHub Actions
 (``GITHUB_ACTIONS`` is ``true``), each finding is an error annotation on its file.
 
-The shared workflow ``.github/workflows/workflow-reference-check.yml`` carries a copy of this file, byte for
-byte, as its check step's script. Lines stay within 110 characters, so the copy, indented by 10, fits in 120.
+The shared workflow ``.github/workflows/workflow-reference-check.yml`` checks this file out from its own commit
+and runs it on the caller's repository.
 """
 
 import argparse
@@ -58,8 +58,7 @@ class ReferenceCheckError(Exception):
     def __init__(self, findings: Sequence["Finding"]):
         self.findings = list(findings)
         super().__init__(
-            f"{len(self.findings)} reusable-workflow call(s) not allowed,"
-            " or workflow file(s) the check can't read"
+            f"{len(self.findings)} reusable-workflow call(s) not allowed," " or workflow file(s) the check can't read"
         )
 
 
@@ -281,9 +280,7 @@ class WorkflowFile:
             raise UnreadableWorkflowError(f"jobs is {cls._kind(jobs)}, not a mapping")
         for job, definition in jobs.items():
             if not isinstance(definition, dict):
-                raise UnreadableWorkflowError(
-                    f"job {WorkflowCall.show(job)} is {cls._kind(definition)}, not a mapping"
-                )
+                raise UnreadableWorkflowError(f"job {WorkflowCall.show(job)} is {cls._kind(definition)}, not a mapping")
             yield job, definition
 
     @staticmethod
@@ -418,9 +415,7 @@ def main(arguments: Optional[Sequence[str]] = None) -> None:
             print(finding.annotation if annotate else f"not allowed: {finding}")
         print(f"{err}. A job may call {ALLOWED}, exactly; nothing else.")
         sys.exit(1)
-    print(
-        f"{len(checker.allowed)} reusable-workflow call(s) in {len(checker.files)} file(s), each one allowed."
-    )
+    print(f"{len(checker.allowed)} reusable-workflow call(s) in {len(checker.files)} file(s), each one allowed.")
 
 
 if __name__ == "__main__":

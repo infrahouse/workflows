@@ -71,9 +71,18 @@ make clean              # Remove caches and the fixture's files
   to the fixture's stand-in `ih-s3-reprepro`. `debian-package.yml`, like `python-ci.yml`, asks for no permissions.
   Their tests, which run the steps' scripts with stand-ins (`tests/workflow_step.py`), are in `tests/test_python_cd.py`,
   `tests/test_ecr_public_image.py` and `tests/test_debian_package.py`.
+- `.github/workflows/workflow-reference-check.yml`: the workflow-reference check (SEC-46 slice 6), which every
+  active repository calls from github-control's `workflow-references.yml` and requires, as
+  `workflow-references / check`. It fails a pull request whose workflows call a reusable workflow other than
+  `./.github/workflows/<file>` or `infrahouse/workflows/.github/workflows/<file>@v1`, exactly. Its check step's
+  script is a copy of `scripts/check_workflow_references.py`, byte for byte: edit the script, then copy it into the
+  step, each line that isn't empty indented by 10 (`tests/test_check_workflow_references.py` fails until they match).
+  The script is formatted to 110 columns (`make format`), so the copy stays within yamllint's 120.
 - `.github/workflows/self-test.yml`: the self-tests.
 - `scripts/check_action_pins.py`: the pin check; its tests are in `tests/test_check_action_pins.py`.
 - `scripts/release.py`: the `make release-*` targets' promotion; its tests are in `tests/test_release.py`.
+- `scripts/check_workflow_references.py`: the workflow-reference check; its tests, on fixture workflow files written
+  for each test, are in `tests/test_check_workflow_references.py`.
 - `tests/test_terraform_module_ci.py`: which module CI steps get which secrets, and its Google steps' scripts, run.
 - `tests/test_module_zero_config.py`: module CI's and CD's role derivation, run for several repository names, the
   `aws-credentials` switch, and both workflows' defaults, which are the configuration every module runs.
@@ -169,6 +178,10 @@ v1.0's empty `role-arn` (this repository's name derives no role), the drift jobs
 `secrets: inherit`. They run on every pull request, Renovate's included, and on every push to `main`, so the commit a
 maintainer promotes has its own run.
 
+The workflow-reference check runs here twice once github-control pushes its caller: the self-test
+`workflow-reference-check` at the commit under test, and the caller's `workflow-references` at `v1`. Keep the two job
+names apart, so each check has a name of its own.
+
 No self-test may reach `terraform-drift.yml`'s `config-drift-pr`, the only job that names the `config-drift`
 environment: GitHub would create the environment here, unprotected. It runs only on `main` with drift, so the fixture
 environment with drift never runs on `main` (`if: github.ref != 'refs/heads/main'`), and nothing here names an
@@ -202,8 +215,9 @@ every apply. Don't edit them here; change them in github-control:
   (`modules/plain-repo/files/overrides/workflows/renovate.json`), which turns the `github-actions` manager on here,
   in one grouped monthly pull request, and off for `vuln-scanner-pr.yml`.
 - `.github/CODEOWNERS`: `.github/` belongs to `@infrahouse/maintainers`.
-- `.github/workflows/vuln-scanner-pr.yml`: the organization's scanner workflow. github-control pins it, so the pin
-  check skips it (`MANAGED_WORKFLOWS` in the `Makefile`).
+- `.github/workflows/vuln-scanner-pr.yml`: the organization's scanner workflow, and
+  `.github/workflows/workflow-references.yml`, the workflow-reference check's caller, once `v1` has the check. Both
+  call `@v1`, so the pin check skips them (`MANAGED_WORKFLOWS` in the `Makefile`).
 - `.claude/CODING_STANDARD.md` and `.claude/instructions.md`.
 
 It also manages the rulesets: the `main` branch rulesets (an approval, passing checks), "Version Tags" (only

@@ -1464,7 +1464,8 @@ the check ignores it. It fails, with one line for each, on:
 - a local path outside `./.github/workflows/<file>`, such as one with `..`, a subdirectory or a ref;
 - a `uses:` that isn't a string;
 - a file it can't read as a workflow: invalid YAML, a key written twice, a merge key (`<<`), more than one YAML
-  document, a document, `jobs` or a job that isn't a mapping, a file that isn't UTF-8, a symbolic link;
+  document, a byte-order mark (U+FEFF) anywhere but as the first character (PyYAML and libyaml read the lines after
+  it differently), a document, `jobs` or a job that isn't a mapping, a file that isn't UTF-8, a symbolic link;
 - no workflow file at all, since the check's own caller is one.
 
 A workflow file with no jobs passes. Keys are matched ignoring case, so `Uses:` and `Jobs:` are read too. Each

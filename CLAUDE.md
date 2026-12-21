@@ -78,7 +78,9 @@ make clean              # Remove caches and the fixture's files
   caller's repository out into `repository/`, and `scripts/check_workflow_references.py` alone from its own commit
   (`job.workflow_repository` at `job.workflow_sha`, checked to be a full SHA first) into `workflow-reference-check/`,
   and runs the one on the other: a pull request here tests its own script. actionlint 1.7.12 doesn't know the two
-  `job.workflow_*` properties: `.github/actionlint.yaml` ignores that message for this file only.
+  `job.workflow_*` properties: `.github/actionlint.yaml` ignores that message for this file only. Its PyYAML pin
+  (the `Install PyYAML` step's `env`: the version and both wheels' SHA-256) is in no file Renovate reads: update it
+  by hand, with the hashes PyPI lists for the CPython 3.13 manylinux wheels, x86_64 and aarch64, as a patch release.
 - `.github/workflows/self-test.yml`: the self-tests.
 - `scripts/check_action_pins.py`: the pin check; its tests are in `tests/test_check_action_pins.py`.
 - `scripts/release.py`: the `make release-*` targets' promotion; its tests are in `tests/test_release.py`.

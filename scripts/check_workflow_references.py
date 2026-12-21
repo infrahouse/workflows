@@ -12,8 +12,9 @@ Every other call fails the check, with a line that names the file, the job and t
 infrahouse/workflows at another ref (``main``, a branch, a release tag, a SHA), another repository's
 workflow, infrahouse's or anyone's, and a local path outside ``.github/workflows``. So does a file the check
 can't read as a workflow: invalid YAML, a key written twice, a merge key (``<<``), more than one document, a
-``uses:`` that isn't a string, a symbolic link. A step's ``uses:`` is an action, which the organization's
-allowlist and SHA requirement check when the job starts: this check ignores it.
+byte-order mark (U+FEFF) after the first character, a ``uses:`` that isn't a string, a symbolic link. A step's
+``uses:`` is an action, which the organization's allowlist and SHA requirement check when the job starts: this
+check ignores it.
 
 The files are read as YAML, never as text, so quoting, folding, anchors and flow mappings resolve as they do
 for GitHub. Keys are matched ignoring case, so a ``Uses:`` is checked too.
@@ -50,6 +51,7 @@ SHARED_REF = "v1"
 FILE_NAME_CHARACTERS = frozenset(string.ascii_letters + string.digits + "._-")
 ALLOWED = f"{LOCAL_PREFIX}<file> or {SHARED_PREFIX}<file>@{SHARED_REF}"
 MERGE_TAG = "tag:yaml.org,2002:merge"
+BYTE_ORDER_MARK = "\ufeff"
 
 
 class ReferenceCheckError(Exception):
@@ -240,6 +242,13 @@ class WorkflowFile:
             text = self._path.read_text(encoding="utf-8")
         except UnicodeDecodeError as err:
             raise UnreadableWorkflowError(f"not UTF-8: {err}") from err
+        # PyYAML's scanner skips a byte-order mark only as the stream's first character; libyaml, and the parsers
+        # that port it, skip one at the start of any line. The two would read different jobs, so the check refuses
+        # the file rather than guess which one GitHub reads.
+        if BYTE_ORDER_MARK in text[1:]:
+            raise UnreadableWorkflowError(
+                "a byte-order mark (U+FEFF) after the first character, which YAML parsers read differently"
+            )
         try:
             documents = list(yaml.load_all(text, Loader=UniqueKeyLoader))
         except (yaml.YAMLError, RecursionError) as err:

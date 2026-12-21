@@ -402,6 +402,44 @@ def test_file_that_isnt_utf8_fails(tmp_path: Path):
     assert finding.startswith(".github/workflows/ci.yml: can't read it as a workflow: not UTF-8: ")
 
 
+BOM = "\ufeff"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        # A job after the mark: PyYAML reads "\ufeff k" as a top-level key, libyaml reads job k calling @main.
+        f"---\non: push\njobs:\n  j:\n    uses: {LOCAL_CALL}\n{BOM} k:\n    uses: {SHARED}@main\n",
+        # A key after the mark: PyYAML sees no call, libyaml reads j's uses: ...@main.
+        f"---\non: push\njobs:\n  j:\n    runs-on: x\n{BOM}   uses: {SHARED}@main\n",
+        # Anywhere else, in a value or a comment.
+        f"---\non: push\njobs:\n  j:\n    uses: {LOCAL_CALL}  # {BOM}\n",
+    ],
+    ids=["before-a-job", "before-uses", "in-a-comment"],
+)
+def test_byte_order_mark_after_the_first_character_fails(tmp_path: Path, text: str):
+    """
+    PyYAML's scanner skips a byte-order mark only as the stream's first character, libyaml at the start of any line:
+    the two read different jobs, so the file is refused.
+    """
+    write(tmp_path, "ci.yml", text)
+    assert findings(tmp_path) == [
+        ".github/workflows/ci.yml: can't read it as a workflow: a byte-order mark (U+FEFF) after the first character,"
+        " which YAML parsers read differently"
+    ]
+
+
+@pytest.mark.parametrize(
+    "uses, allowed", [(SHARED_CALL, True), (f"{SHARED}@main", False)], ids=["allowed", "forbidden"]
+)
+def test_byte_order_mark_as_the_first_character_is_read(tmp_path: Path, uses: str, allowed: bool):
+    """A byte-order mark as the file's first character, which every parser skips, is read like any file."""
+    write(tmp_path, "ci.yml", BOM + workflow(call(uses)))
+    checker = ReferenceChecker(tmp_path)
+    assert [call.reference for call in checker.allowed] == ([uses] if allowed else [])
+    assert len(checker.findings) == (0 if allowed else 1)
+
+
 def test_symbolic_link_fails(tmp_path: Path):
     """A workflow file that is a symbolic link fails, even to an allowed workflow, and so does a dangling one."""
     target = write(tmp_path, "ci.yml", workflow(call(SHARED_CALL)))

@@ -402,7 +402,6 @@ def main(arguments: Optional[Sequence[str]] = None) -> None:
 
     :param arguments: The command line, by default ``sys.argv[1:]``.
     """
-    sys.exit("Broken on purpose (infrahouse/workflows#15): the self-test must run this commit's script, and fail.")
     parser = argparse.ArgumentParser(description=__doc__.strip().split("\n", maxsplit=1)[0])
     parser.add_argument("repository", nargs="?", default=".", type=Path, help="the repository's root")
     checker = ReferenceChecker(parser.parse_args(arguments).repository)

@@ -438,6 +438,14 @@ jobs:
           echo "$EXPECTED: '$conclusion', expected 'skipped'"
           [ "$conclusion" = skipped ]
 
+  # The workflow-reference check on this repository, at the commit under test: every call in self-test.yml is local,
+  # and github-control's vuln-scanner-pr.yml calls @v1. The job isn't named workflow-references, as the callers' is:
+  # once github-control pushes the caller here too, each check keeps a name of its own.
+  workflow-reference-check:
+    uses: ./.github/workflows/workflow-reference-check.yml
+    permissions:
+      contents: read
+
   # yamllint, actionlint, the pin check and its tests: `make lint test`, as on a workstation.
   workflow-lint:
     runs-on: ubuntu-latest

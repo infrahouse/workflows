@@ -20,7 +20,9 @@ uses: infrahouse/workflows/.github/workflows/terraform-module-ci.yml@v1
 ```
 
 GitHub's SHA-pinning policy applies to actions, not to reusable workflows, so the callers carry no SHAs. `v1` moves
-only to a tested release, and a change that breaks callers goes to `v2`.
+only to a tested release, and a change that breaks callers goes to `v2`. Every repository's
+[workflow-reference check](#workflow-reference-checkyml) fails a pull request that calls a shared workflow at any
+other ref.
 
 The design is "Design: pinning GitHub Actions in one place (SEC-46 slice 6)", attached to the Linear ticket SEC-46.
 
@@ -48,6 +50,7 @@ The design is "Design: pinning GitHub Actions in one place (SEC-46 slice 6)", at
 | [`python-cd.yml`](#python-cdyml) | a Python library's `python-CD.yml` |
 | [`ecr-public-image.yml`](#ecr-public-imageyml) | a module's container image CD |
 | [`debian-package.yml`](#debian-packageyml) | a Debian package's CD, and puppet-code's CI |
+| [`workflow-reference-check.yml`](#workflow-reference-checkyml) | nothing: every repository's merge-time check |
 
 The two scanners replace the templates of the same names in github-control's `modules/plain-repo/files/`. The drift
 workflow replaces github-control's `modules/service-repo/templates/terraform-drift.yml`, and is the one drift workflow
@@ -59,7 +62,8 @@ templates in `modules/service-repo/templates/`: `secrets-scanner.yml`, `vuln-sca
 Slack job. The rest replace hand-written workflows, not templates: `trivy.yml` the `trivy.yml` of three modules,
 `python-ci.yml` and `python-cd.yml` the `python-CI.yml` and `python-CD.yml` of infrahouse-core and pytest-infrahouse,
 `ecr-public-image.yml` the image CD of two modules, and `debian-package.yml` the CD of three Debian packages and
-puppet-code's CI.
+puppet-code's CI. `workflow-reference-check.yml` replaces nothing: it is the check every repository requires before a
+pull request merges.
 
 Only module CI, the review, the Slack notification and Python CD read secrets: each an explicit list of optional ones,
 given to the steps that need it by name. Module CI's caller passes them with `secrets: inherit`; the others' callers
@@ -1431,6 +1435,89 @@ jobs:
 
 The checks are `<job> / Debian package (<codename>)`, instead of `<job> (<codename>)`.
 
+### `workflow-reference-check.yml`
+
+The workflow-reference check, on the self-hosted runners (`["self-hosted", "Linux", "noble"]`). It fails a pull
+request whose workflows call a reusable workflow other than these two, exactly as written:
+
+- one of the repository's own: `./.github/workflows/<file>`;
+- a shared one here at `v1`: `infrahouse/workflows/.github/workflows/<file>@v1`.
+
+The organization's allowlist and SHA requirement act when a job starts, and both let a job call the organization's
+own reusable workflows at any ref. A caller changed to `@main`, to a branch or to another repository's workflow would
+run that code when the pull request merges, with the caller's secrets and AWS role. Every repository's checks ruleset
+requires this check (github-control), so such a pull request can't merge.
+
+The job checks out the event's commit (a pull request's merge commit, or a merge group's) into `repository/`, and
+[`scripts/check_workflow_references.py`](scripts/check_workflow_references.py) alone, from this workflow's own
+commit (`job.workflow_repository` at `job.workflow_sha`), into `workflow-reference-check/` beside it, then runs the
+script on `repository/`. The script is the code of the commit the caller's `v1` resolved to, or in the self-test the
+commit under test, and nothing in the caller's repository can stand in for it. It reads the files GitHub runs, those
+directly in `.github/workflows` whose names end in `.yml` or `.yaml` (in any case), as YAML, never as text: quoting,
+folding, anchors and flow mappings resolve as they do for GitHub. Each job's own `uses:`, a reusable-workflow call,
+must be one of the two forms above. A step's `uses:` is an action, which the allowlist and the SHA requirement cover:
+the check ignores it. It fails, with one line for each, on:
+
+- `infrahouse/workflows` at any other ref: `main`, a branch, a release tag such as `v1.9.0`, a SHA, `v1.0`,
+  `refs/tags/v1`, `V1`, or `v1` with a space or a newline around it;
+- any other repository's workflow, infrahouse's or anyone's, and `infrahouse/workflows` spelled in another case;
+- a local path outside `./.github/workflows/<file>`, such as one with `..`, a subdirectory or a ref;
+- a `uses:` that isn't a string;
+- a file it can't read as a workflow: invalid YAML, a key written twice, a merge key (`<<`), more than one YAML
+  document, a byte-order mark (U+FEFF) anywhere but as the first character (PyYAML and libyaml read the lines after
+  it differently), a document, `jobs` or a job that isn't a mapping, a file that isn't UTF-8, a symbolic link;
+- no workflow file at all, since the check's own caller is one.
+
+A workflow file with no jobs passes. Keys are matched ignoring case, so `Uses:` and `Jobs:` are read too. Each
+call is a line of the log, `allowed:` or an error annotation on its file, with the job and the reference quoted, so
+a space or a newline shows:
+
+```text
+<file>: job "<job ID>": "<reference>": <reason>
+```
+
+For example, a call at `@main` ends `: infrahouse/workflows at "main", not v1`.
+
+Before the script's checkout, a step prints `job.workflow_repository` and `job.workflow_sha` and fails unless they are
+an `owner/repository` and a full commit SHA: an empty ref would check out the default branch's script instead. The
+step that runs the script first checks that its checkout is at `job.workflow_sha`, and runs it with `python -I`.
+Neither checkout keeps the token; the job's own token reads this public repository, a private caller's included.
+PyYAML is installed in the job's virtualenv from its wheels' SHA-256. actionlint 1.7.12 doesn't know
+`job.workflow_repository` and `job.workflow_sha` yet: [`.github/actionlint.yaml`](.github/actionlint.yaml) ignores
+that one message, in this file only.
+
+**Permissions:** `contents: read`.
+
+**Secrets:** none. No AWS role either: a fork's pull request runs it too.
+
+No inputs.
+
+github-control pushes the caller into every active repository, as `.github/workflows/workflow-references.yml`, under
+its managed header and the line saying the caller takes no inputs:
+
+```yaml
+---
+name: Workflow references
+
+on:  # yamllint disable-line rule:truthy
+  pull_request:
+  merge_group:
+
+permissions:
+  contents: read
+
+jobs:
+  workflow-references:
+    uses: infrahouse/workflows/.github/workflows/workflow-reference-check.yml@v1
+```
+
+The check is `workflow-references / check`. The caller has no branch or path filter, so every pull request reports
+it, and `merge_group` reports it in a merge queue.
+
+What it can't stop: the check runs the caller as the pull request has it. A pull request that changes this caller
+too, to call another ref, or that adds a job named `workflow-references / check`, can make the check report green.
+Review of `.github/` changes is what catches that; the organization's runtime controls still apply.
+
 ## Self-tests
 
 [`.github/workflows/self-test.yml`](.github/workflows/self-test.yml) runs on every pull request, Renovate's
@@ -1472,6 +1559,7 @@ tests the commit under review. It uses no AWS role and no secrets.
 | `root-ci-env / Terraform Plan` | The same on `root-env`, with `env` and a pre-plan hook; on pull requests only. |
 | `root-cd / Terraform Apply` | Skipped: CD applies only a merged pull request. |
 | `root-cd-skipped` | Checks that `root-cd`'s apply was skipped. |
+| `workflow-reference-check / check` | The workflow-reference check on this repository, at the commit under test. |
 | `workflow-lint` | `make lint test`: yamllint, actionlint, the pin check, black, pylint, pytest. |
 
 The module CI jobs check each step's variables: the fixture's targets run
@@ -1595,7 +1683,16 @@ and steps (the role only after `make lint`), the callers above, the fixtures, an
 
 The pin check, [`scripts/check_action_pins.py`](scripts/check_action_pins.py), runs over `.github/` and fails on any
 `uses:` that isn't local (`./...`, without `..`) or a full commit SHA with a `# vX.Y.Z` comment. It skips
-`.github/workflows/vuln-scanner-pr.yml`, which github-control pushes here and pins itself.
+`.github/workflows/vuln-scanner-pr.yml` and `.github/workflows/workflow-references.yml`, which github-control pushes
+here, callers at `@v1`.
+
+`workflow-reference-check` runs the workflow-reference check on this repository: every call in `self-test.yml` is
+local, and github-control's scanner calls `@v1`. Its job isn't named `workflow-references`, as the callers' is, so
+once github-control pushes the caller here too, each check keeps a name of its own.
+[`tests/test_check_workflow_references.py`](tests/test_check_workflow_references.py), in `workflow-lint`, runs the
+script on fixture workflow files for every form a call can take, allowed and refused, runs the workflow's own steps
+against a git commit of the script (a commit that isn't a full SHA, a script at another commit), and checks the two
+checkouts, the README's caller and this self-test.
 
 On a workstation, in a virtualenv:
 

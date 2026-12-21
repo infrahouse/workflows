@@ -1,0 +1,119 @@
+---
+# The workflow-reference check (SEC-46 slice 6): it fails a pull request whose workflow files call a reusable workflow
+# other than one of the repository's own, ./.github/workflows/<file>, or a shared one here at v1,
+# infrahouse/workflows/.github/workflows/<file>@v1, exactly.
+#
+# The organization's allowlist and SHA requirement act when a job starts, and both let a job call the organization's
+# own reusable workflows at any ref. A caller changed to @main, to a branch or to another repository's workflow would
+# run that code when the pull request merges, with the caller's secrets and AWS role. A repository's checks ruleset
+# requires this check, so such a pull request can't merge. A step's `uses:` is an action, which the allowlist and the
+# SHA requirement cover: the check ignores it.
+#
+# Every active repository calls it from .github/workflows/workflow-references.yml, which github-control pushes:
+#
+#   on:  # yamllint disable-line rule:truthy
+#     pull_request:
+#     merge_group:
+#   permissions:
+#     contents: read
+#   jobs:
+#     workflow-references:
+#       uses: infrahouse/workflows/.github/workflows/workflow-reference-check.yml@v1
+#
+# The check is named "workflow-references / check". It reads the checked-out repository and nothing else: contents:
+# read, no secret, no role, so a fork's pull request runs it too.
+#
+# The script is scripts/check_workflow_references.py, checked out from this workflow's own commit,
+# job.workflow_repository at job.workflow_sha: the commit the caller's v1 resolved to, or in a self-test the commit
+# under test. The caller's repository goes in repository/ and the script in workflow-reference-check/, side by side
+# in the workspace, so nothing the caller's repository holds can stand in for the script.
+name: Workflow references
+
+on:  # yamllint disable-line rule:truthy
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # InfraHouse's self-hosted runners, for every caller.
+    runs-on: ["self-hosted", "Linux", "noble"]
+    timeout-minutes: 10
+
+    defaults:
+      run:
+        shell: bash
+
+    steps:
+      # The event's commit: a pull request's merge commit, or a merge group's, so the workflows as they would be after
+      # the merge. In repository/, not the workspace's root, so its files can't reach workflow-reference-check/. The
+      # checkout keeps no credentials.
+      - name: Checkout the repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          path: repository
+          persist-credentials: false
+
+      # This workflow's own repository and commit. An empty ref would make the next checkout take the default branch's
+      # script instead of this commit's, so anything but a full commit SHA fails here.
+      - name: Read the check's own commit
+        env:
+          WORKFLOW_REPOSITORY: ${{ job.workflow_repository }}
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          echo "The check: $WORKFLOW_REPOSITORY at $WORKFLOW_SHA"
+          if [[ ! "$WORKFLOW_REPOSITORY" =~ ^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$ ]]; then
+            echo "::error::job.workflow_repository isn't an owner/repository: '$WORKFLOW_REPOSITORY'"
+            exit 1
+          fi
+          if [[ ! "$WORKFLOW_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::job.workflow_sha isn't a full commit SHA: '$WORKFLOW_SHA'"
+            exit 1
+          fi
+
+      # The script alone, from this workflow's commit, with the job's token, which reads a public repository, and keeps
+      # no credentials.
+      - name: Checkout the check's script
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        with:
+          repository: ${{ job.workflow_repository }}
+          ref: ${{ job.workflow_sha }}
+          path: workflow-reference-check
+          sparse-checkout: /scripts/check_workflow_references.py
+          sparse-checkout-cone-mode: false
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        with:
+          python-version: "3.13"
+
+      # The self-hosted runners are reused from job to job, and setup-python's interpreter is shared by every job on
+      # one: PyYAML goes in a virtualenv under RUNNER_TEMP, which the runner empties after every job. Its wheels are
+      # pinned by their SHA-256, CPython 3.13's for Linux on x86_64 and on aarch64; pip installs nothing else.
+      - name: Install PyYAML
+        env:
+          REQUIREMENTS: |-
+            PyYAML==6.0.5 \
+              --hash=sha256:7ff4001d34d9ff63ad938638843db68848258d6c7f5d3590b2fd95ace847002e \
+              --hash=sha256:3979ce0c178aac8e75a6b4f03df9a6fe9d1f0a69b641b820c096ac0c19d96a36
+        run: |
+          python -m venv "$RUNNER_TEMP/venv"
+          printf '%s\n' "$REQUIREMENTS" > "$RUNNER_TEMP/requirements.txt"
+          "$RUNNER_TEMP/venv/bin/python" -m pip install --require-hashes --only-binary :all: --no-deps \
+            -r "$RUNNER_TEMP/requirements.txt"
+
+      # The script as checked out at this workflow's commit, which the step checks first, run on repository/. Python's
+      # -I keeps the script's directory and the working directory off the module path. It prints every call, and an
+      # error annotation for each one that isn't allowed.
+      - name: Check the reusable-workflow calls
+        env:
+          WORKFLOW_SHA: ${{ job.workflow_sha }}
+        run: |
+          checked_out="$(git -C workflow-reference-check rev-parse HEAD)"
+          if [[ "$checked_out" != "$WORKFLOW_SHA" ]]; then
+            echo "::error::The script was checked out at $checked_out, not at the check's commit $WORKFLOW_SHA"
+            exit 1
+          fi
+          "$RUNNER_TEMP/venv/bin/python" -I workflow-reference-check/scripts/check_workflow_references.py repository

@@ -1,8 +1,10 @@
 .DEFAULT_GOAL := help
 
-# The file github-control pushes here and pins itself (see CLAUDE.md); the pin check skips it.
-MANAGED_WORKFLOWS ?= .github/workflows/vuln-scanner-pr.yml
+# The files github-control pushes here, callers of the shared workflows at @v1 (see CLAUDE.md); the pin check skips
+# them. workflow-references.yml arrives once v1 has the workflow-reference check.
+MANAGED_WORKFLOWS ?= .github/workflows/vuln-scanner-pr.yml .github/workflows/workflow-references.yml
 PYTHON_FILES ?= scripts tests/test_check_action_pins.py tests/test_release.py tests/test_terraform_drift.py \
+	tests/test_check_workflow_references.py \
 	tests/test_module_zero_config.py tests/github_script.py tests/test_module_templates.py \
 	tests/test_terraform_module_review.py tests/test_service_workflows.py tests/conftest.py \
 	tests/test_terraform_module_ci.py tests/fixtures/terraform-module/ci_env.py tests/fixtures/terraform-module/tests \

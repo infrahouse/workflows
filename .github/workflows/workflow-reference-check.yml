@@ -50,7 +50,7 @@ jobs:
       # the merge. In repository/, not the workspace's root, so its files can't reach workflow-reference-check/. The
       # checkout keeps no credentials.
       - name: Checkout the repository
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           path: repository
           persist-credentials: false
@@ -75,7 +75,7 @@ jobs:
       # The script alone, from this workflow's commit, with the job's token, which reads a public repository, and keeps
       # no credentials.
       - name: Checkout the check's script
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
           repository: ${{ job.workflow_repository }}
           ref: ${{ job.workflow_sha }}
@@ -85,7 +85,7 @@ jobs:
           persist-credentials: false
 
       - name: Set up Python
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: "3.13"
 

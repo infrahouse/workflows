@@ -77,8 +77,8 @@ jobs:
       - name: Build documentation
         run: mkdocs build --strict
 
-      # A composite action: its own upload step is actions/upload-artifact, pinned in v4.0.0 to v4.6.2's commit, the
-      # one this repository pins. v3's called it by the tag v4. v4.0.0 also leaves dotfiles out of the artifact.
+      # A composite action: its own upload step is actions/upload-artifact, which v5.0.0 pins to v7.0.0's commit. v3's
+      # called it by the tag v4. v5.0.0 also leaves dotfiles out of the artifact, as its default.
       - name: Upload artifact
         uses: actions/upload-pages-artifact@fc324d3547104276b827a68afc52ff2a11cc49c9  # v5.0.0
         with:

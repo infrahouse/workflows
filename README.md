@@ -1023,7 +1023,7 @@ jobs:
 ### `slack-notify-failure.yml`
 
 A Slack message that a workflow run failed, with the workflow's name (`github.workflow`), the repository and a link to
-the run, posted by `slackapi/slack-github-action` (v2.1.1, `chat.postMessage`) on the self-hosted noble runners. It
+the run, posted by `slackapi/slack-github-action` (v4.1.0, `chat.postMessage`) on the self-hosted noble runners. It
 replaces the `notify_on_failure` job of github-control's drift wrapper template (the service repositories). The caller
 decides when it runs, with `needs` and `if`. The job is named `Post to Slack`.
 

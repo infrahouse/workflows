@@ -1,7 +1,7 @@
 """
 Runs the script of an ``actions/github-script`` step with ``node``, as the action runs it, against fakes.
 
-actions/github-script v7 runs its ``script`` as the body of an async function of ``require``, ``github``,
+actions/github-script v9 runs its ``script`` as the body of an async function of ``require``, ``github``,
 ``context`` and ``core`` (and more, which the scripts here don't use). The fakes record every call to the GitHub API
 and every output, and answer with what the test gives: the pull request and the issue's comments.
 """

@@ -139,10 +139,11 @@ Every module repository's CI and CD caller is the same file, with no `with:` (de
 settings in the callers or in github-control's `repos.tf`. The roles are derived from the repository's name, in
 the `Choose the AWS role` step: `terraform-aws-<module>` assumes `arn:aws:iam::303467602807:role/<module>-tester` in
 CI and `arn:aws:iam::493370826424:role/ih-tf-terraform-aws-<module>-github` in CD, and any other name fails. Every
-other value is a default: Python 3.13 in both, the noble runners, CI's 240 minutes and 28800-second session, no CI
-environment, `production` for CD, Terraform `latest`. CI's 240 minutes (decided 2026-12-08) fit the longest module
-test, terraform-aws-actions-runner's, up to 2.5 hours; the role session must outlast the job, within what the tester
-roles allow (12 hours).
+other value is a default: Python 3.13 in both, the noble runners, CI's 360 minutes and 28800-second session, no CI
+environment, `production` for CD, Terraform `latest`. CI's 360 minutes fit the longest module test,
+terraform-aws-actions-runner's: 3 hours 20 minutes, and about 4 hours with SEC-95's slice 2. A job that hits the limit
+is killed in the middle of a test and leaves its resources in the test account, so the limit goes up before a longer
+test arrives. The role session must outlast the job, within what the tester roles allow (12 hours).
 
 - **A module that differs is fixed in the module, not configured here.** A longer test, another Python or region, a
   Terraform version matrix, Google credentials or a separate lint step changes in the module repository (its

@@ -44,9 +44,9 @@ jobs:
     timeout-minutes: 10
     permissions: {}
     steps:
-      # A JavaScript action (node20, dist/index.js), with no `uses:` of its own.
+      # A JavaScript action (node24, dist/index.js), with no `uses:` of its own.
       - name: Post to Slack
-        uses: slackapi/slack-github-action@91efab103c0de0a537f72a35f6b8cda0ee76bf0a  # v2.1.1
+        uses: slackapi/slack-github-action@0bc3581177d9a0f8d555e07689384b376528e8fa  # v4.1.0
         with:
           method: chat.postMessage
           token: ${{ secrets.SLACK_BOT_TOKEN }}

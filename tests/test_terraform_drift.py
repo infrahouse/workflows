@@ -956,7 +956,7 @@ def test_fixture_fetch_main_needs_the_checkouts_token(origin: GitRepository, clo
 
 
 def test_fixture_fetch_main_fetches_with_the_checkouts_token(origin: GitRepository, clone: GitRepository):
-    """With the token's extraheader in the clone's config, as actions/checkout leaves it, fetch-main fetches main."""
+    """With the token's extraheader in git's configuration, as actions/checkout sets it, fetch-main fetches main."""
     clone.git("config", "http.https://github.com/.extraheader", "AUTHORIZATION: basic c2VsZi10ZXN0OmZha2U=")
     newer = origin.commit("Newer main")
     result = clone.make(FETCHES_MAIN, "fetch-main")

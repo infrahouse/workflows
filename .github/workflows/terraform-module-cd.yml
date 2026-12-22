@@ -86,7 +86,7 @@ jobs:
 
     steps:
       - name: Checkout
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
 
       # The role the job assumes, if any. With role-arn's default, derived, it is ROLE_ARN_FORMAT filled in from the
       # caller's repository name (github.repository is the caller's): a name that isn't terraform-aws-<module> fails
@@ -128,7 +128,7 @@ jobs:
 
       - name: Configure AWS Credentials
         if: steps.aws-role.outputs.arn != ''
-        uses: aws-actions/configure-aws-credentials@61815dcd50bd041e203e49132bacad1fd04d2708  # v5.1.1
+        uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e  # v6.3.2
         with:
           role-to-assume: ${{ steps.aws-role.outputs.arn }}
           role-session-name: ${{ inputs.role-session-name }}
@@ -136,7 +136,7 @@ jobs:
 
       - name: Set up Python
         if: inputs.python-version != ''
-        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1  # v6.3.0
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7.1.0
         with:
           python-version: ${{ inputs.python-version }}
 

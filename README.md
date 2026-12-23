@@ -709,9 +709,9 @@ The check is `vulnerability-check / osv-scan`, the same as today's.
 
 ### `vulnerability-scanner-private.yml`
 
-`ih-github scan` on the self-hosted runners (`["self-hosted", "Linux"]`), for private repositories. `ih-github` and
-`osv-scanner` come from the runner image. On a pull request, it posts the vulnerabilities it finds as a comment. The
-job is named `osv-scan`.
+`ih-github scan` on the self-hosted runners (`["self-hosted", "Linux", "noble"]`), for private repositories.
+`ih-github` and `osv-scanner` come from the runner image. On a pull request, it posts the vulnerabilities it finds as a
+comment. The job is named `osv-scan`.
 
 **Permissions:** `contents: read`, `pull-requests: write`.
 

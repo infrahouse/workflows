@@ -86,6 +86,9 @@ make clean              # Remove caches and the fixture's files
 - `scripts/release.py`: the `make release-*` targets' promotion; its tests are in `tests/test_release.py`.
 - `scripts/check_workflow_references.py`: the workflow-reference check; its tests, on fixture workflow files written
   for each test, are in `tests/test_check_workflow_references.py`.
+- `tests/test_runner_labels.py`: every workflow's `runs-on`, and every `runs-on` input's default, that names
+  `self-hosted` names `noble` too. Only the production pools' runners have it: terraform-aws-actions-runner's tests
+  register runners with `self-hosted`, `Linux` and `X64` in the organization, in the test account (SEC-100).
 - `tests/test_terraform_module_ci.py`: which module CI steps get which secrets, and its Google steps' scripts, run.
 - `tests/test_module_zero_config.py`: module CI's and CD's role derivation, run for several repository names, the
   `aws-credentials` switch, and both workflows' defaults, which are the configuration every module runs.

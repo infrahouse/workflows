@@ -10,7 +10,8 @@ PYTHON_FILES ?= scripts tests/test_check_action_pins.py tests/test_release.py te
 	tests/test_terraform_module_ci.py tests/fixtures/terraform-module/ci_env.py tests/fixtures/terraform-module/tests \
 	tests/test_trivy.py tests/test_python_ci.py tests/fixtures/python-package/step_env.py \
 	tests/fixtures/python-package/src tests/fixtures/python-package/tests tests/workflow_step.py tests/test_python_cd.py \
-	tests/fixtures/python-cd/src tests/test_ecr_public_image.py tests/test_debian_package.py tests/test_terraform_root.py
+	tests/fixtures/python-cd/src tests/test_ecr_public_image.py tests/test_debian_package.py tests/test_terraform_root.py \
+	tests/test_runner_labels.py
 # The drift fixture's environments: the plans of in-sync, fetches-main and version-at-root have no changes,
 # drifted's has.
 DRIFT_FIXTURE := tests/fixtures/terraform-root/environments

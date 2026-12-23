@@ -129,7 +129,7 @@ uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09  # v5.1.0
   `vulnerability-scanner-public.yml` does with Google's OSV workflow).
 - A composite action's own `uses:` count too: read its `action.yml` at the pinned commit when the action is added or
   updated, Renovate's monthly pull request included, and pick a release whose steps are pinned by SHA (as
-  `docs.yml` takes `actions/upload-pages-artifact` v4.0.0, not v3, whose upload step was `@v4`).
+  `docs.yml` takes `actions/upload-pages-artifact` v5.0.0, not v3, whose upload step was `@v4`).
 - `make lint` runs the pin check over `.github/`; the `workflow-lint` self-test runs it on every pull request. It reads
   only this repository's files, not the actions' own.
 

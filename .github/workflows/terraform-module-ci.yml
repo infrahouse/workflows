@@ -56,9 +56,11 @@ on:  # yamllint disable-line rule:truthy
         default: terraform-ci
       timeout-minutes:
         description: >-
-          Job timeout, in minutes. The default, 4 hours, fits the longest module test, which takes up to 2.5 hours.
+          Job timeout, in minutes. The default, 6 hours, fits the longest module test, which takes 3 hours 20 minutes,
+          and about 4 hours with SEC-95's slice 2. A job that hits it is killed in the middle of a test, and leaves
+          the test's resources in the test account.
         type: number
-        default: 240
+        default: 360
       runs-on:
         description: Runner labels, as JSON. A list, e.g. '["self-hosted", "Linux"]', or a string, '"ubuntu-latest"'.
         type: string

@@ -43,7 +43,7 @@ EXPECTED_CI_INPUTS = {
     "aws-region": ("string", "us-west-1"),
     "role-duration-seconds": ("number", 28800),
     "role-session-name": ("string", "terraform-ci"),
-    "timeout-minutes": ("number", 240),
+    "timeout-minutes": ("number", 360),
     "runs-on": ("string", NOBLE),
     "environment": ("string", ""),
     "python-version": ("string", "3.13"),
